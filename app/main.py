@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends
+import logging
+
+from fastapi import FastAPI, Response, status
+from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.core.database import engine, Base, get_db
+from app.core.database import engine, Base
 from app.api.v1.router import api_router
 
 
@@ -29,16 +32,42 @@ app = FastAPI(
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
 
-@app.get("/health", tags=["System"], summary="Kiem tra trang thai he thong")
-def health_check(db: Session = Depends(get_db)):
-    """Kiem tra tinh trang ket noi cua backend va co so du lieu."""
+logger = logging.getLogger("uvicorn.error.availability")
+
+
+def database_is_reachable() -> bool:
     try:
-        db.execute(text("SELECT 1"))
-        db_status = "connected"
-    except Exception:
-        db_status = "disconnected"
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.warning("event=db_probe_failed error=%s", type(exc).__name__)
+        return False
+    return True
+
+
+@app.get("/health", tags=["System"], summary="Kiem tra trang thai he thong")
+def health_check():
+    """Kiem tra tinh trang ket noi cua backend va co so du lieu."""
 
     return {
         "status": "healthy",
-        "database": db_status,
+        "database": "connected" if database_is_reachable() else "disconnected",
     }
+
+
+class ReadinessResponse(BaseModel):
+    status: str
+
+
+@app.get(
+    "/ready",
+    tags=["System"],
+    summary="Kiem tra kha nang phuc vu",
+    response_model=ReadinessResponse,
+    responses={503: {"model": ReadinessResponse, "description": "Co so du lieu chua san sang"}},
+)
+def readiness_check(response: Response):
+    if database_is_reachable():
+        return ReadinessResponse(status="ready")
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return ReadinessResponse(status="not_ready")

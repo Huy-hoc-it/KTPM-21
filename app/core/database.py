@@ -9,6 +9,14 @@ engine = create_engine(
     pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,
+    pool_timeout=settings.DB_POOL_TIMEOUT_SECONDS,
+    connect_args={
+        "connect_timeout": settings.DB_CONNECT_TIMEOUT_SECONDS,
+        "options": (
+            f"-c lock_timeout={settings.DB_LOCK_TIMEOUT_MS} "
+            f"-c statement_timeout={settings.DB_STATEMENT_TIMEOUT_MS}"
+        ),
+    },
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
