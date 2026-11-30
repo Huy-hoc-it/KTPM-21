@@ -1,4 +1,5 @@
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import socket
@@ -64,6 +65,7 @@ def server(tmp_path_factory):
         env = dict(
             os.environ, DATABASE_URL=dsn, SECRET_KEY=uuid4().hex,
             API_V1_STR=API, ORDER_MAX_IN_FLIGHT="1",
+            DB_LOCK_TIMEOUT_MS="3000", DB_STATEMENT_TIMEOUT_MS="5000",
         )
         subprocess.run([sys.executable, "-m", "scripts.seed"], cwd=ROOT, env=env, check=True, timeout=20)
         port = unused_port()
@@ -129,3 +131,56 @@ def test_readiness_and_order_recover_when_postgres_restarts(server):
     wait_until(lambda: client.get("/ready").status_code == 200)
     response = client.post(f"{API}/orders", headers=headers, json={"product_id": product_id, "quantity": 1})
     assert response.status_code == 201, response.text
+
+
+@contextmanager
+def lock_product(dsn, product_id):
+    with closing(psycopg2.connect(dsn, connect_timeout=2)) as connection, connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id FROM products WHERE id = %s FOR UPDATE", (product_id,))
+            yield connection.get_backend_pid()
+
+
+def wait_for_blocked_write(dsn, blocker_pid):
+    with closing(psycopg2.connect(dsn, connect_timeout=2)) as connection:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            def blocked():
+                cursor.execute("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid)))", (blocker_pid,))
+                return cursor.fetchone()[0]
+
+            wait_until(blocked, timeout=2)
+
+
+def test_order_and_cancel_share_capacity_while_reads_stay_available(server):
+    client, _, dsn, _ = server
+    product_id = create_product(client)
+    headers = login(client, "customer1", "password123")
+    orders = f"{API}/orders"
+    product = f"{API}/products/{product_id}"
+    payload = {"product_id": product_id, "quantity": 1}
+    original = client.post(orders, headers=headers, json=payload)
+    assert original.status_code == 201, original.text
+    order_url = f"{orders}/{original.json()['id']}"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with lock_product(dsn, product_id) as blocker:
+            pending = pool.submit(client.post, orders, headers=headers, json=payload)
+            wait_for_blocked_write(dsn, blocker)
+            for path, body in [(orders, payload), (f"{order_url}/cancel", None)]:
+                response = client.post(path, headers=headers, json=body, timeout=2)
+                assert response.status_code == 503
+                assert response.headers["Retry-After"] == "1"
+                assert response.json() == {"detail": "ORDER_CAPACITY_EXCEEDED"}
+            assert client.get(product, timeout=2).json()["stock"] == 9
+            assert client.get(order_url, headers=headers, timeout=2).json()["status"] == "PENDING"
+        assert pending.result().status_code == 201
+    def cancel_after_release():
+        response = client.post(f"{order_url}/cancel", headers=headers)
+        if response.status_code == 503 and response.json()["detail"] == "ORDER_CAPACITY_EXCEEDED":
+            return False
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "CANCELLED"
+        return True
+
+    wait_until(cancel_after_release, timeout=2)
+    assert client.get(product).json()["stock"] == 9
