@@ -2,13 +2,13 @@ import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from app.core.database import SessionLocal, Base, engine
+from app.core.database import SessionLocal, migrate_database
 from app.core.security import get_password_hash
 from app.infrastructure.models import UserModel, ProductModel
 
 
 def seed_database():
-    Base.metadata.create_all(bind=engine)
+    migrate_database()
     db = SessionLocal()
 
     try:

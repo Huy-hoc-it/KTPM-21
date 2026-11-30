@@ -4,14 +4,13 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import engine, Base, get_db
+from app.core.database import get_db, migrate_database
 from app.api.v1.router import api_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Khoi tao bang trong co so du lieu neu chua ton tai
-    Base.metadata.create_all(bind=engine)
+    migrate_database()
     yield
 
 
