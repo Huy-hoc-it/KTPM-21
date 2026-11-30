@@ -75,14 +75,5 @@ class OrderRepository(ABC):
         pass
 
     @abstractmethod
-    def update_status(self, order_id: UUID, status: str) -> Order | None:
-        pass
-
-    @abstractmethod
-    def transition_status(
-        self,
-        order_id: UUID,
-        expected_status: str,
-        new_status: str,
-    ) -> Order | None:
+    def cancel_pending(self, order_id: UUID, user_id: UUID) -> Order | None:
         pass
