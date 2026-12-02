@@ -86,3 +86,15 @@ class OrderRepository(ABC):
         new_status: str,
     ) -> Order | None:
         pass
+
+
+class OrderIdempotencyRepository(ABC):
+    """The caller owns the transaction shared with stock and order writes."""
+
+    @abstractmethod
+    def claim(self, user_id: UUID, idempotency_key: str, request_fingerprint: str) -> Order | None:
+        """Return None for a new key, replay the order, or raise ConflictException on mismatch."""
+
+    @abstractmethod
+    def save_response(self, idempotency_key: str, order: Order) -> None:
+        """Complete a new claim before the caller commits the transaction."""

@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -24,11 +26,7 @@ class FakeProductRepository:
         return self.product
 
     def reserve_stock(self, product_id, quantity):
-        if (
-            not self.reservation_succeeds
-            or self.product.id != product_id
-            or self.product.stock < quantity
-        ):
+        if not self.reservation_succeeds or self.product.id != product_id or self.product.stock < quantity:
             return None
         self.product.stock -= quantity
         return self.product
@@ -91,8 +89,26 @@ def make_product(**overrides):
     return Product(**values)
 
 
-def make_service(product):
-    return OrderService(FakeOrderRepository(), FakeProductRepository(product))
+class FakeOrderUnitOfWork:
+    def __init__(self, orders, products):
+        self.orders = orders
+        self.products = products
+
+    @contextmanager
+    def transaction(self):
+        stock = self.products.product.stock
+        orders = deepcopy(self.orders.orders)
+        try:
+            yield
+        except Exception:
+            self.products.product.stock = stock
+            self.orders.orders = orders
+            raise
+
+
+def make_service(product, *, orders=None, reservation_succeeds=True):
+    products = FakeProductRepository(product, reservation_succeeds=reservation_succeeds)
+    return OrderService(FakeOrderUnitOfWork(orders or FakeOrderRepository(), products))
 
 
 def test_create_order_calculates_total_and_reduces_stock():
@@ -149,18 +165,17 @@ def test_create_order_reports_sold_out_product():
 
 def test_create_order_rejects_when_atomic_reservation_loses_race():
     product = make_product(stock=2)
-    product_repository = FakeProductRepository(product, reservation_succeeds=False)
-    service = OrderService(FakeOrderRepository(), product_repository)
+    service = make_service(product, reservation_succeeds=False)
 
     with pytest.raises(OutOfStockException, match="khong du"):
         service.create_order(uuid4(), product.id, 1)
     assert product.stock == 2
 
 
-def test_create_order_releases_reserved_stock_when_order_write_fails():
+def test_create_order_rolls_back_reserved_stock_when_order_write_fails():
     product = make_product(stock=5)
     order_repository = FakeOrderRepository(create_error=RuntimeError("database unavailable"))
-    service = OrderService(order_repository, FakeProductRepository(product))
+    service = make_service(product, orders=order_repository)
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         service.create_order(uuid4(), product.id, 2)
@@ -169,8 +184,7 @@ def test_create_order_releases_reserved_stock_when_order_write_fails():
 
 def test_cancel_pending_order_restores_stock_once():
     product = make_product(stock=10)
-    order_repository = FakeOrderRepository()
-    service = OrderService(order_repository, FakeProductRepository(product))
+    service = make_service(product)
     user_id = uuid4()
     order = service.create_order(user_id, product.id, 3)
 
@@ -178,16 +192,14 @@ def test_cancel_pending_order_restores_stock_once():
 
     assert cancelled.status == "CANCELLED"
     assert product.stock == 10
-    with pytest.raises(ValidationException, match="dang cho xu ly"):
-        service.cancel_order(order.id, user_id)
+    assert service.cancel_order(order.id, user_id) == cancelled
     assert product.stock == 10
 
 
-@pytest.mark.parametrize("status", ["CONFIRMED", "COMPLETED", "CANCELLED"])
+@pytest.mark.parametrize("status", ["CONFIRMED", "COMPLETED"])
 def test_cancel_order_rejects_non_pending_status(status):
     product = make_product(stock=10)
-    order_repository = FakeOrderRepository()
-    service = OrderService(order_repository, FakeProductRepository(product))
+    service = make_service(product)
     user_id = uuid4()
     order = service.create_order(user_id, product.id, 1)
     order.status = status
@@ -196,28 +208,31 @@ def test_cancel_order_rejects_non_pending_status(status):
         service.cancel_order(order.id, user_id)
 
 
-def test_cancel_order_detects_competing_status_transition():
+@pytest.mark.parametrize("new_state", ["CONFIRMED", "CANCELLED"])
+def test_cancel_order_detects_competing_status_transition(new_state):
     product = make_product(stock=10)
     order_repository = FakeOrderRepository()
-    service = OrderService(order_repository, FakeProductRepository(product))
+    service = make_service(product, orders=order_repository)
     user_id = uuid4()
     order = service.create_order(user_id, product.id, 2)
 
     original_transition = order_repository.transition_status
 
     def lose_race(order_id, expected_status, new_status):
-        original_transition(order_id, expected_status, "CONFIRMED")
+        original_transition(order_id, expected_status, new_state)
 
     order_repository.transition_status = lose_race
-    with pytest.raises(ValidationException, match="yeu cau khac"):
-        service.cancel_order(order.id, user_id)
+    if new_state == "CANCELLED":
+        assert service.cancel_order(order.id, user_id).status == "CANCELLED"
+    else:
+        with pytest.raises(ValidationException, match="yeu cau khac"):
+            service.cancel_order(order.id, user_id)
     assert product.stock == 8
 
 
 def test_list_orders_filters_status_and_applies_pagination():
     product = make_product(stock=30)
-    order_repository = FakeOrderRepository()
-    service = OrderService(order_repository, FakeProductRepository(product))
+    service = make_service(product)
     user_id = uuid4()
     orders = [service.create_order(user_id, product.id, 1) for _ in range(5)]
     orders[1].status = "CANCELLED"
@@ -243,7 +258,7 @@ def test_list_orders_filters_status_and_applies_pagination():
     ],
 )
 def test_list_orders_rejects_invalid_filter_options(options):
-    service = OrderService(FakeOrderRepository(), FakeProductRepository(make_product()))
+    service = make_service(make_product())
 
     with pytest.raises(ValidationException):
         service.list_user_orders(uuid4(), **options)
@@ -251,8 +266,7 @@ def test_list_orders_rejects_invalid_filter_options(options):
 
 def test_order_summary_counts_statuses_and_excludes_cancelled_spending():
     product = make_product(stock=20, flash_sale_price=Decimal("100.00"))
-    order_repository = FakeOrderRepository()
-    service = OrderService(order_repository, FakeProductRepository(product))
+    service = make_service(product)
     user_id = uuid4()
     pending = service.create_order(user_id, product.id, 2)
     completed = service.create_order(user_id, product.id, 3)

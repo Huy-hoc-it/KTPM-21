@@ -1,23 +1,33 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from hashlib import sha256
 from uuid import UUID
 
 from app.domain.models import Order
-from app.domain.repositories import OrderRepository, ProductRepository
-from app.domain.exceptions import NotFoundException, ValidationException, OutOfStockException, ForbiddenException
+from app.domain.unit_of_work import OrderUnitOfWork
+from app.domain.exceptions import (
+    NotFoundException,
+    ValidationException,
+    OutOfStockException,
+    ForbiddenException,
+)
+
+
+def order_request_fingerprint(product_id: UUID, quantity: int) -> str:
+    return sha256(f"{product_id}:{quantity}".encode()).hexdigest()
 
 
 class OrderService:
-
     MAX_QUANTITY_PER_ORDER = 20
     MONEY_QUANTUM = Decimal("0.01")
 
-    def __init__(self, order_repo: OrderRepository, product_repo: ProductRepository):
-        self.order_repo = order_repo
-        self.product_repo = product_repo
+    def __init__(self, uow: OrderUnitOfWork):
+        self.uow = uow
 
-    def create_order(self, user_id: UUID, product_id: UUID, quantity: int) -> Order:
+    def create_order(
+        self, user_id: UUID, product_id: UUID, quantity: int, *, idempotency_key: str | None = None
+    ) -> Order:
         if not isinstance(quantity, int) or isinstance(quantity, bool):
             raise ValidationException("So luong dat mua phai la so nguyen")
         if quantity <= 0:
@@ -27,7 +37,20 @@ class OrderService:
                 f"Moi don hang chi duoc mua toi da {self.MAX_QUANTITY_PER_ORDER} san pham"
             )
 
-        product = self.product_repo.get_by_id(product_id)
+        with self.uow.transaction():
+            if idempotency_key is not None:
+                fingerprint = order_request_fingerprint(product_id, quantity)
+                original = self.uow.idempotency.claim(user_id, idempotency_key, fingerprint)
+                if original is not None:
+                    return original
+
+            order = self._place_order(user_id, product_id, quantity)
+            if idempotency_key is not None:
+                self.uow.idempotency.save_response(idempotency_key, order)
+            return order
+
+    def _place_order(self, user_id: UUID, product_id: UUID, quantity: int) -> Order:
+        product = self.uow.products.get_by_id(product_id)
         if not product or product.status != "ACTIVE":
             raise NotFoundException("San pham khong ton tai hoac da ngung ban")
 
@@ -45,7 +68,7 @@ class OrderService:
 
         # Giu kho bang phep cap nhat co dieu kien de ngan hai don cung mua
         # mot luong ton kho tai cung thoi diem.
-        reserved_product = self.product_repo.reserve_stock(product.id, quantity)
+        reserved_product = self.uow.products.reserve_stock(product.id, quantity)
         if not reserved_product:
             raise OutOfStockException("San pham khong du so luong ton kho")
 
@@ -63,12 +86,7 @@ class OrderService:
             status="PENDING",
             created_at=datetime.utcnow(),
         )
-        try:
-            return self.order_repo.create(order)
-        except Exception:
-            # Khoi phuc luong hang da giu neu viec ghi don hang that bai.
-            self.product_repo.release_stock(product.id, quantity)
-            raise
+        return self.uow.orders.create(order)
 
     def list_user_orders(
         self,
@@ -85,7 +103,7 @@ class OrderService:
             raise ValidationException("Vi tri bat dau khong the am")
         if limit < 1 or limit > 100:
             raise ValidationException("So don hang moi trang phai tu 1 den 100")
-        return self.order_repo.list_by_user_id(
+        return self.uow.orders.list_by_user_id(
             user_id,
             status=normalized_status,
             offset=offset,
@@ -93,7 +111,7 @@ class OrderService:
         )
 
     def get_user_order_summary(self, user_id: UUID) -> dict[str, int | Decimal]:
-        orders = self.order_repo.list_by_user_id(user_id)
+        orders = self.uow.orders.list_by_user_id(user_id)
         active_orders = [order for order in orders if order.status != "CANCELLED"]
         return {
             "total_orders": len(orders),
@@ -107,7 +125,7 @@ class OrderService:
         }
 
     def get_order_detail(self, order_id: UUID, user_id: UUID) -> Order:
-        order = self.order_repo.get_by_id(order_id)
+        order = self.uow.orders.get_by_id(order_id)
         if not order:
             raise NotFoundException("Don hang khong ton tai")
         if order.user_id != user_id:
@@ -115,31 +133,23 @@ class OrderService:
         return order
 
     def cancel_order(self, order_id: UUID, user_id: UUID) -> Order:
-        order = self.order_repo.get_by_id(order_id)
-        if not order:
-            raise NotFoundException("Don hang khong ton tai")
-        if order.user_id != user_id:
-            raise ForbiddenException("Khong co quyen huy don hang nay")
-        if order.status != "PENDING":
-            raise ValidationException("Chi co the huy don hang dang cho xu ly")
+        with self.uow.transaction():
+            order = self.get_order_detail(order_id, user_id)
+            if order.status == "CANCELLED":
+                return order
+            if order.status != "PENDING":
+                raise ValidationException("Chi co the huy don hang dang cho xu ly")
 
-        # Xac nhan san pham con ton tai truoc khi chuyen trang thai don hang.
-        product = self.product_repo.get_by_id(order.product_id)
-        if not product:
-            raise NotFoundException("San pham cua don hang khong con ton tai")
+            cancelled = self.uow.orders.transition_status(
+                order_id, expected_status="PENDING", new_status="CANCELLED"
+            )
+            if cancelled is None:
+                # Only the request that changed the status may restore stock.
+                current = self.get_order_detail(order_id, user_id)
+                if current.status == "CANCELLED":
+                    return current
+                raise ValidationException("Don hang da duoc xu ly boi yeu cau khac")
 
-        # Chuyen trang thai co dieu kien dam bao chi mot yeu cau huy thanh cong.
-        updated_order = self.order_repo.transition_status(
-            order_id,
-            expected_status="PENDING",
-            new_status="CANCELLED",
-        )
-        if not updated_order:
-            raise ValidationException("Don hang da duoc xu ly boi yeu cau khac")
-
-        restored_product = self.product_repo.release_stock(product.id, order.quantity)
-        if not restored_product:
-            # Day la tinh huong bat thuong; khong thu hoan kho lan nua de tranh
-            # cong lap ton kho khi client gui lai yeu cau huy.
-            raise ValidationException("Khong the hoan lai ton kho cho don hang")
-        return updated_order
+            if not self.uow.products.release_stock(cancelled.product_id, cancelled.quantity):
+                raise ValidationException("Khong the hoan lai ton kho cho don hang")
+            return cancelled

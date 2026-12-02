@@ -7,12 +7,12 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.domain.exceptions import NotFoundException
 from app.domain.models import User
-from app.domain.repositories import UserRepository, ProductRepository, OrderRepository
+from app.domain.repositories import UserRepository, ProductRepository
 from app.infrastructure.repositories import (
     SqlAlchemyUserRepository,
     SqlAlchemyProductRepository,
-    SqlAlchemyOrderRepository,
 )
+from app.infrastructure.unit_of_work import SqlAlchemyOrderUnitOfWork
 from app.services.auth_service import AuthService
 from app.services.product_service import ProductService
 from app.services.order_service import OrderService
@@ -28,10 +28,6 @@ def get_product_repository(db: Session = Depends(get_db)) -> ProductRepository:
     return SqlAlchemyProductRepository(db)
 
 
-def get_order_repository(db: Session = Depends(get_db)) -> OrderRepository:
-    return SqlAlchemyOrderRepository(db)
-
-
 def get_auth_service(user_repo: UserRepository = Depends(get_user_repository)) -> AuthService:
     return AuthService(user_repo)
 
@@ -40,11 +36,8 @@ def get_product_service(product_repo: ProductRepository = Depends(get_product_re
     return ProductService(product_repo)
 
 
-def get_order_service(
-    order_repo: OrderRepository = Depends(get_order_repository),
-    product_repo: ProductRepository = Depends(get_product_repository),
-) -> OrderService:
-    return OrderService(order_repo, product_repo)
+def get_order_service(db: Session = Depends(get_db)) -> OrderService:
+    return OrderService(SqlAlchemyOrderUnitOfWork(db))
 
 
 def _unauthorized(detail: str) -> HTTPException:

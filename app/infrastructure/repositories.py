@@ -1,11 +1,19 @@
 from uuid import UUID
+from pydantic import TypeAdapter
+from sqlalchemy import func, or_, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.exceptions import ConflictException
 from app.domain.models import User, Product, Order
-from app.domain.repositories import UserRepository, ProductRepository, OrderRepository
-from app.infrastructure.models import UserModel, ProductModel, OrderModel
+from app.domain.repositories import (
+    UserRepository,
+    ProductRepository,
+    OrderRepository,
+    OrderIdempotencyRepository,
+)
+from app.infrastructure.models import UserModel, ProductModel, OrderModel, OrderIdempotencyModel
 
 
 class SqlAlchemyUserRepository(UserRepository):
@@ -117,38 +125,33 @@ class SqlAlchemyProductRepository(ProductRepository):
         return self._to_entity(model)
 
     def reserve_stock(self, product_id: UUID, quantity: int) -> Product | None:
-        updated_rows = (
-            self.db.query(ProductModel)
-            .filter(
+        now = func.timezone("UTC", func.clock_timestamp())
+        statement = (
+            update(ProductModel)
+            .where(
                 ProductModel.id == product_id,
                 ProductModel.status == "ACTIVE",
                 ProductModel.stock >= quantity,
+                or_(ProductModel.start_time.is_(None), ProductModel.start_time <= now),
+                or_(ProductModel.end_time.is_(None), ProductModel.end_time > now),
             )
-            .update(
-                {ProductModel.stock: ProductModel.stock - quantity},
-                synchronize_session=False,
-            )
+            .values(stock=ProductModel.stock - quantity)
+            .returning(ProductModel)
+            .execution_options(populate_existing=True)
         )
-        if updated_rows == 0:
-            self.db.rollback()
-            return None
-        self.db.commit()
-        return self.get_by_id(product_id)
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
 
     def release_stock(self, product_id: UUID, quantity: int) -> Product | None:
-        updated_rows = (
-            self.db.query(ProductModel)
-            .filter(ProductModel.id == product_id)
-            .update(
-                {ProductModel.stock: ProductModel.stock + quantity},
-                synchronize_session=False,
-            )
+        statement = (
+            update(ProductModel)
+            .where(ProductModel.id == product_id)
+            .values(stock=ProductModel.stock + quantity)
+            .returning(ProductModel)
+            .execution_options(populate_existing=True)
         )
-        if updated_rows == 0:
-            self.db.rollback()
-            return None
-        self.db.commit()
-        return self.get_by_id(product_id)
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
 
     def delete(self, product_id: UUID) -> bool:
         model = self.db.query(ProductModel).filter(ProductModel.id == product_id).first()
@@ -182,7 +185,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
         )
 
     def get_by_id(self, order_id: UUID) -> Order | None:
-        model = self.db.query(OrderModel).filter(OrderModel.id == order_id).first()
+        model = self.db.get(OrderModel, order_id, populate_existing=True)
         return self._to_entity(model) if model else None
 
     def list_by_user_id(
@@ -213,8 +216,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
             created_at=order.created_at,
         )
         self.db.add(model)
-        self.db.commit()
-        self.db.refresh(model)
+        self.db.flush()
         return self._to_entity(model)
 
     def update_status(self, order_id: UUID, status: str) -> Order | None:
@@ -232,19 +234,59 @@ class SqlAlchemyOrderRepository(OrderRepository):
         expected_status: str,
         new_status: str,
     ) -> Order | None:
-        updated_rows = (
-            self.db.query(OrderModel)
-            .filter(
-                OrderModel.id == order_id,
-                OrderModel.status == expected_status,
-            )
-            .update(
-                {OrderModel.status: new_status},
-                synchronize_session=False,
-            )
+        statement = (
+            update(OrderModel)
+            .where(OrderModel.id == order_id, OrderModel.status == expected_status)
+            .values(status=new_status)
+            .returning(OrderModel)
+            .execution_options(populate_existing=True)
         )
-        if updated_rows == 0:
-            self.db.rollback()
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
+
+
+class SqlAlchemyOrderIdempotencyRepository(OrderIdempotencyRepository):
+    _response = TypeAdapter(Order)
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def claim(self, user_id: UUID, idempotency_key: str, request_fingerprint: str) -> Order | None:
+        model = OrderIdempotencyModel
+        statement = (
+            insert(model)
+            .values(
+                user_id=user_id,
+                idempotency_key=idempotency_key,
+                request_fingerprint=request_fingerprint,
+            )
+            .on_conflict_do_nothing(index_elements=[model.user_id, model.idempotency_key])
+            .returning(model.user_id)
+        )
+        if self.db.scalar(statement) is not None:
             return None
-        self.db.commit()
-        return self.get_by_id(order_id)
+
+        # A new statement sees the winning commit at PostgreSQL READ COMMITTED.
+        existing = self.db.get(model, (user_id, idempotency_key))
+        if existing is None or existing.response_body is None:
+            raise RuntimeError("Incomplete order idempotency record")
+        if existing.request_fingerprint != request_fingerprint:
+            raise ConflictException("IDEMPOTENCY_KEY_REUSED")
+        return self._response.validate_python(existing.response_body)
+
+    def save_response(self, idempotency_key: str, order: Order) -> None:
+        # The shared Session disables autoflush. Write the order before its FK.
+        self.db.flush()
+        model = OrderIdempotencyModel
+        statement = (
+            update(model)
+            .where(
+                model.user_id == order.user_id,
+                model.idempotency_key == idempotency_key,
+                model.order_id.is_(None),
+            )
+            .values(order_id=order.id, response_body=self._response.dump_python(order, mode="json"))
+            .returning(model.order_id)
+        )
+        if self.db.scalar(statement) is None:
+            raise RuntimeError("No pending claim for this order")
