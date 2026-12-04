@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.availability import handle_database_error
 from app.core.config import settings
 from app.core.database import engine, Base
 from app.api.v1.router import api_router
@@ -30,6 +31,7 @@ app = FastAPI(
 
 # Gan router v1
 app.include_router(api_router, prefix=settings.API_V1_STR)
+app.add_exception_handler(SQLAlchemyError, handle_database_error)
 
 
 logger = logging.getLogger("uvicorn.error.availability")

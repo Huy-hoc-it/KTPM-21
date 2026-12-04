@@ -1,4 +1,4 @@
-from pydantic import PositiveFloat, PositiveInt
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
 
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/flash_sale_db"
-    DB_POOL_TIMEOUT_SECONDS: PositiveFloat = 1.0
+    DB_POOL_TIMEOUT_SECONDS: PositiveInt = 1
     DB_CONNECT_TIMEOUT_SECONDS: PositiveInt = 2
     DB_LOCK_TIMEOUT_MS: PositiveInt = 1000
     DB_STATEMENT_TIMEOUT_MS: PositiveInt = 3000

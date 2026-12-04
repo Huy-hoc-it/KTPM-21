@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from importlib import import_module
 import os
 from pathlib import Path
 import socket
@@ -14,8 +15,8 @@ import pytest
 if os.environ.get("KTPM_TEST_POSTGRES") != "1":
     pytest.skip("Set KTPM_TEST_POSTGRES=1 to run the Docker PostgreSQL tests", allow_module_level=True)
 
-import httpx
-import psycopg2
+httpx = import_module("httpx")
+psycopg2 = import_module("psycopg2")
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,7 +75,8 @@ def server(tmp_path_factory):
             base_url=f"http://127.0.0.1:{port}", timeout=8, trust_env=False,
         ) as client:
             process = subprocess.Popen(
-                [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--workers", "1"],
+                [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port),
+                 "--workers", "1", "--log-level", "debug"],
                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
             )
             try:
@@ -119,13 +121,18 @@ def test_readiness_and_order_recover_when_postgres_restarts(server):
     client, container, _, _ = server
     product_id = create_product(client)
     headers = login(client, "customer1", "password123")
-    assert client.get("/ready").json() == {"status": "ready"}
+    response = client.get("/ready")
+    assert (response.status_code, response.json()) == (200, {"status": "ready"})
     docker("stop", "-t", "2", container)
     try:
         response = client.get("/ready")
         assert (response.status_code, response.json()) == (503, {"status": "not_ready"})
         response = client.get("/health")
         assert (response.status_code, response.json()) == (200, {"status": "healthy", "database": "disconnected"})
+        response = client.get(f"{API}/products/{product_id}")
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "1"
+        assert response.json() == {"detail": "DB_TEMPORARILY_UNAVAILABLE"}
     finally:
         docker("start", container)
     wait_until(lambda: client.get("/ready").status_code == 200)
@@ -171,6 +178,8 @@ def test_order_and_cancel_share_capacity_while_reads_stay_available(server):
                 assert response.status_code == 503
                 assert response.headers["Retry-After"] == "1"
                 assert response.json() == {"detail": "ORDER_CAPACITY_EXCEEDED"}
+            response = client.post(orders, json=payload, timeout=2)
+            assert response.json() == {"detail": "ORDER_CAPACITY_EXCEEDED"}
             assert client.get(product, timeout=2).json()["stock"] == 9
             assert client.get(order_url, headers=headers, timeout=2).json()["status"] == "PENDING"
         assert pending.result().status_code == 201
@@ -184,3 +193,40 @@ def test_order_and_cancel_share_capacity_while_reads_stay_available(server):
 
     wait_until(cancel_after_release, timeout=2)
     assert client.get(product).json()["stock"] == 9
+
+
+def test_database_lock_timeout_releases_order_capacity(server):
+    client, _, dsn, logfile = server
+    product_id = create_product(client)
+    headers = login(client, "customer1", "password123")
+    orders = f"{API}/orders"
+    payload = {"product_id": product_id, "quantity": 1}
+    with lock_product(dsn, product_id):
+        response = client.post(orders, headers=headers, json=payload)
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "1"
+        assert response.json() == {"detail": "DB_TEMPORARILY_UNAVAILABLE"}
+    assert client.get(f"{API}/products/{product_id}").json()["stock"] == 10
+
+    def auth_after_release():
+        response = client.post(orders, json=payload)
+        if response.status_code == 503 and response.json()["detail"] == "ORDER_CAPACITY_EXCEEDED":
+            return False
+        assert response.status_code == 401, response.text
+        return True
+
+    wait_until(auth_after_release, timeout=2)
+
+    def order_after_auth_error():
+        response = client.post(orders, headers=headers, json=payload)
+        if response.status_code == 503 and response.json()["detail"] == "ORDER_CAPACITY_EXCEEDED":
+            return False
+        assert response.status_code == 201, response.text
+        return True
+
+    wait_until(order_after_auth_error, timeout=2)
+    assert client.get(f"{API}/products/{product_id}").json()["stock"] == 9
+    logs = logfile.read_text(encoding="utf-8")
+    assert "event=db_request_unavailable" in logs
+    assert "event=db_checkout duration_ms=" in logs
+    assert "event=db_checkin held_ms=" in logs

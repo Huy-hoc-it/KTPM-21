@@ -3,7 +3,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.security import decode_access_token
 from app.domain.exceptions import NotFoundException
 from app.domain.models import User
@@ -18,17 +18,18 @@ from app.services.product_service import ProductService
 from app.services.order_service import OrderService
 
 security_scheme = HTTPBearer(auto_error=False)
+db_session = Depends(get_db, scope="function")
 
 
-def get_user_repository(db: Session = Depends(get_db)) -> UserRepository:
+def get_user_repository(db: Session = db_session) -> UserRepository:
     return SqlAlchemyUserRepository(db)
 
 
-def get_product_repository(db: Session = Depends(get_db)) -> ProductRepository:
+def get_product_repository(db: Session = db_session) -> ProductRepository:
     return SqlAlchemyProductRepository(db)
 
 
-def get_order_repository(db: Session = Depends(get_db)) -> OrderRepository:
+def get_order_repository(db: Session = db_session) -> OrderRepository:
     return SqlAlchemyOrderRepository(db)
 
 
@@ -57,8 +58,7 @@ def _unauthorized(detail: str) -> HTTPException:
 
 def get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
-    auth_service: AuthService = Depends(get_auth_service),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security_scheme),
 ) -> User:
     """Xac thuc token va gan nguoi dung vao request.state.user.
 
@@ -76,7 +76,8 @@ def get_current_user(
     # mat ket noi...) duoc de lot ra thanh 5xx, khong bi bien thanh 401.
     try:
         user_id = UUID(payload["sub"])
-        user = auth_service.get_current_user_profile(user_id)
+        with SessionLocal() as db:
+            user = AuthService(SqlAlchemyUserRepository(db)).get_current_user_profile(user_id)
     except (ValueError, TypeError, NotFoundException):
         raise _unauthorized("Khong the xac thuc nguoi dung")
 
