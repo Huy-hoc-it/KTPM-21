@@ -1,4 +1,6 @@
-# Hệ thống Đặt hàng Flash Sale - Pha 1
+# Hệ thống đặt hàng Flash Sale
+
+Pha 2 bổ sung giao dịch đặt và hủy đơn, cùng cơ chế chống tạo đơn trùng khi client gửi lại yêu cầu. Xem [hợp đồng API đặt hàng](#đặt-đơn-và-gửi-lại-yêu-cầu), [cách kiểm thử QA-03](#kiểm-thử-qa-03) và [đặc tả Pha 2](PHA2_SPEC.md). Các số liệu Kaggle ở mục 5 thuộc Pha 1.
 
 ## 1. Mô tả bài toán và nghiệp vụ cơ bản
 
@@ -16,7 +18,7 @@ Nghiệp vụ cơ bản:
   - Nếu vẫn còn đủ số hàng: Trừ số lượng tương ứng và tạo bản ghi đơn hàng mới.
   - Nếu hết hàng: Từ chối yêu cầu và trả về lỗi.
 - Khách hàng có thể xem lịch sử đơn hàng, lọc theo trạng thái, phân trang và xem thống kê số đơn, tổng chi tiêu.
-- Khách hàng có thể hủy đơn hàng của mình. Khi đơn hàng bị hủy, số lượng tương ứng sẽ được hoàn lại vào kho hàng.
+- Chủ đơn có thể hủy đơn `PENDING`. Hủy lặp hoặc đồng thời chỉ hoàn kho một lần.
 - Admin có thể cập nhật thông tin sản phẩm và điều chỉnh tồn kho.
 
 ## 2. Kiến trúc hệ thống
@@ -40,6 +42,8 @@ flowchart TB
         UserRepo["User Repository"]
         ProductRepo["Product Repository"]
         OrderRepo["Order Repository"]
+        UoW["Order Unit of Work"]
+        KeyRepo["Order Idempotency Repository"]
     end
     DB[("PostgreSQL")]
     Client --> AuthAPI
@@ -50,8 +54,11 @@ flowchart TB
     OrderAPI --> OrderService
     AuthService --> UserRepo
     ProductService --> ProductRepo
-    OrderService --> ProductRepo
-    OrderService --> OrderRepo
+    OrderService --> UoW
+    UoW --> ProductRepo
+    UoW --> OrderRepo
+    UoW --> KeyRepo
+    KeyRepo --> DB
     UserRepo --> DB
     ProductRepo --> DB
     OrderRepo --> DB
@@ -63,6 +70,10 @@ flowchart TB
 
 - Persistence Layer: Chịu trách nhiệm quản lý và tương tác với cơ sở dữ liệu PostgreSQL.
 
+Khi đặt hàng, [OrderService](app/services/order_service.py) dùng [Unit of Work](app/infrastructure/unit_of_work.py) để các repository dùng chung một session. Với khóa mới, hệ thống nhận khóa, trừ kho có điều kiện, tạo đơn và lưu phản hồi gốc trong cùng một giao dịch. Nếu bước ghi nào thất bại, PostgreSQL rollback toàn bộ. Khi hủy, chỉ giao dịch chuyển được đơn từ `PENDING` sang `CANCELLED` mới hoàn kho.
+
+Bảng `order_idempotency` dùng khóa chính `(user_id, idempotency_key)`. Hai yêu cầu cùng khóa của một người dùng được phân xử bằng ràng buộc này. Nếu giao dịch đầu commit, lượt sau đối chiếu SHA-256 của chuỗi UTF-8 `<product_id>:<quantity>` sau validation, với UUID chuẩn chữ thường và số lượng nguyên thập phân. Nếu khớp, hệ thống trả lại phản hồi gốc đã lưu trong JSONB trước khi kiểm tra kho hoặc thời gian bán hiện tại. Nếu giao dịch đầu rollback, lượt sau có thể nhận khóa và thử đặt đơn theo tình trạng kho mới nhất.
+
 ### 2.2. Tổ chức mã nguồn
 
 Framework: FastAPI
@@ -72,6 +83,7 @@ Framework: FastAPI
 | Uvicorn           | Chạy ứng dụng FastAPI.                        |
 | Pydantic          | Định nghĩa schema.                            |
 | SQLAlchemy        | Ánh xạ bảng, truy vấn và quản lý transaction. |
+| Alembic           | Nâng cấp schema PostgreSQL theo phiên bản.    |
 | Psycopg           | Kết nối PostgreSQL.                           |
 | Python JOSE       | Tạo và xác minh JWT.                          |
 | Passlib và bcrypt | Băm và kiểm tra mật khẩu.                     |
@@ -93,9 +105,11 @@ app/
 ├── domain/                     Business Layer: các định nghĩa nghiệp vụ
 │   ├── models.py               Entity người dùng, sản phẩm và đơn hàng
 │   ├── repositories.py         Interface repository
+│   ├── unit_of_work.py         Giao diện giao dịch đặt và hủy đơn
 │   └── exceptions.py           Lỗi nghiệp vụ
 ├── infrastructure/             Persistence Layer
 │   ├── models.py               ORM model
+│   ├── unit_of_work.py         Commit hoặc rollback trên session chung
 │   └── repositories.py         Repository SQLAlchemy
 ├── core/                       Các thành phần hỗ trợ
 │   ├── config.py               Cấu hình ứng dụng
@@ -110,7 +124,7 @@ app/
 
 - Xem và thử API bằng Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs) sau khi khởi động hệ thống.
 
-- Base URL: `/api/v1`
+- Các API nghiệp vụ dùng tiền tố `/api/v1`. Endpoint `/health` nằm ở đường dẫn gốc.
 
 - Xác thực: Gửi kèm header `Authorization: Bearer <access_token>` đối với các route yêu cầu xác thực.
 
@@ -122,19 +136,62 @@ app/
 |                | `POST`   | `/auth/logout`                         | Auth         | Đăng xuất                                                     |
 |                | `GET`    | `/users/me`                            | Auth         | Xem thông tin chi tiết của tài khoản                          |
 | **Flash Sale** | `GET`    | `/products`                            | Public       | Xem và lọc danh sách sản phẩm Flash Sale                      |
-|                | `GET`    | `/products/{id}`                       | Public       | Xem thông tin chi tiết và số lượng tồn kho của 1 sản phẩm     |
+|                | `GET`    | `/products/{product_id}`               | Public       | Xem thông tin chi tiết và số lượng tồn kho của 1 sản phẩm     |
 |                | `POST`   | `/products`                            | Admin        | Thêm mới một sản phẩm vào danh sách Flash Sale                |
 |                | `PATCH`  | `/products/{product_id}`               | Admin        | Cập nhật thông tin sản phẩm                                   |
 |                | `POST`   | `/products/{product_id}/stock-adjustments` | Admin    | Điều chỉnh số lượng tồn kho                                   |
-|                | `DELETE` | `/products/{id}`                       | Admin        | Xóa một sản phẩm khỏi danh sách Flash Sale                    |
-| **Orders**     | `POST`   | `/orders`                              | Customer     | Đặt mua sản phẩm Flash Sale                                   |
+|                | `DELETE` | `/products/{product_id}`               | Admin        | Xóa một sản phẩm khỏi danh sách Flash Sale                    |
+| **Orders**     | `POST`   | `/orders`                              | Customer     | Đặt mua sản phẩm, hỗ trợ header `Idempotency-Key` tùy chọn     |
 |                | `GET`    | `/orders`                              | Customer     | Xem, lọc và phân trang danh sách đơn hàng của người dùng hiện tại |
 |                | `GET`    | `/orders/summary`                      | Customer     | Xem thống kê đơn hàng của người dùng hiện tại                 |
-|                | `GET`    | `/orders/{id}`                         | Customer     | Xem chi tiết thông tin một đơn hàng                           |
-|                | `POST`   | `/orders/{id}/cancel`                  | Customer     | Hủy đơn hàng                                                  |
+|                | `GET`    | `/orders/{order_id}`                   | Customer     | Xem trạng thái hiện tại của đơn                               |
+|                | `POST`   | `/orders/{order_id}/cancel`            | Customer     | Hủy đơn, hoàn kho một lần                                     |
 | **Hệ thống**   | `GET`    | `/health`                              | Public       | Kiểm tra trạng thái hoạt động của Backend và kết nối Database |
 
+### Đặt đơn và gửi lại yêu cầu
+
+Với `POST /api/v1/orders`, hãy tạo **một khóa riêng cho mỗi lần mua** trước lần gửi đầu tiên. Nếu bị timeout hoặc mất phản hồi, gửi lại cùng khóa, tài khoản, `product_id` và `quantity`. Đổi khóa có thể tạo thêm đơn.
+
+Ví dụ sau dùng token đăng nhập và UUID của sản phẩm đang mở bán, lần lượt đặt trong hai biến môi trường `TOKEN` và `PRODUCT_ID`.
+
+```bash
+curl -i http://localhost:8000/api/v1/orders \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: sale-2026:cart_42.1" \
+  -d "{\"product_id\":\"$PRODUCT_ID\",\"quantity\":2}"
+```
+
+Khóa phân biệt chữ hoa và chữ thường, dài 1–128 ký tự. Các ký tự hợp lệ gồm chữ cái ASCII, chữ số và `.`, `_`, `-`, `:`. Mỗi đơn mua một sản phẩm với số lượng từ 1 đến 20.
+
+| Trường hợp | Kết quả |
+| --- | --- |
+| Khóa mới, tạo đơn thành công | `201` với đơn `PENDING` sau khi commit. |
+| Cùng tài khoản, cùng khóa và cùng nội dung | `201` với toàn bộ phản hồi lần đầu. Kho và đơn giữ nguyên, kể cả khi đã hết hàng hoặc đơn đã bị hủy. |
+| Cùng tài khoản và khóa nhưng đổi sản phẩm hoặc số lượng hợp lệ | `409` với `{"detail":"IDEMPOTENCY_KEY_REUSED"}`. |
+| Hai tài khoản dùng cùng chuỗi khóa | Mỗi tài khoản đặt đơn độc lập. |
+| Bỏ qua header | Mỗi lần gửi là một lần đặt hàng riêng, kể cả khi nội dung giống nhau. |
+| Khóa sai định dạng, UUID không hợp lệ hoặc số lượng không dương | `422`. |
+| Sản phẩm không mở bán, kho không đủ hoặc mua quá 20 món | `400`. Lượt đặt thất bại không giữ khóa. |
+| Thiếu hoặc sai token | `401`. |
+
+### Hủy đơn và tra cứu trạng thái
+
+`POST /api/v1/orders/{order_id}/cancel` không yêu cầu khóa. Chủ đơn nhận `200` với đơn `CANCELLED` ở lần hủy đầu và các lần hủy lại. Hủy đồng thời chỉ hoàn kho một lần. Nếu hoàn kho thất bại, trạng thái đơn và kho đều được khôi phục. Đơn ở trạng thái khác `PENDING` và `CANCELLED` trả `400`. Thiếu hoặc sai token trả `401`, người dùng khác nhận `403` và đơn không tồn tại trả `404`.
+
+Sau khi hủy, gửi lại yêu cầu **tạo** đơn với khóa cũ vẫn trả phản hồi `201` ban đầu với trạng thái `PENDING`. Dùng `GET /api/v1/orders/{order_id}` để xem trạng thái hiện tại `CANCELLED`.
+
 ## 4. Hướng dẫn chạy dự án
+
+### Migration cho Docker và Kaggle
+
+Sau khi đặt `DATABASE_URL` và cài các thư viện, chạy lệnh sau từ thư mục gốc trước khi seed hoặc nhận yêu cầu.
+
+```bash
+python -m alembic upgrade head
+```
+
+Lệnh dùng được cho DB trống và DB Pha 1 đã có dữ liệu. [Migration đầu](migrations/versions/0001_phase1.py) tạo các bảng còn thiếu. [Migration tiếp theo](migrations/versions/0002_order_idempotency.py) thêm bảng khóa và phản hồi. Có thể chạy lại lệnh trên cùng DB. `scripts.seed` và bước khởi động API cũng tự chạy migration, nên Docker Compose không cần thao tác thủ công.
 
 ### Cách 1: Sử dụng Docker Compose
 
@@ -182,7 +239,20 @@ python -m scripts.seed
 uvicorn app.main:app --reload
 ```
 
-## 5. Kết quả kiểm thử thực tế trên Kaggle
+### Kiểm thử QA-03
+
+Dùng PostgreSQL thử nghiệm với tài khoản có quyền tạo schema. Đặt `TEST_DATABASE_URL` trong môi trường chạy pytest. Mỗi ca tích hợp tạo một schema riêng và dọn schema sau khi chạy. Nếu thiếu biến này, pytest bỏ qua các ca tích hợp.
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q tests/integration/test_order_idempotency.py
+python -m pytest -q
+python -m scripts.export_openapi
+```
+
+Ca gửi lặp dùng 20 yêu cầu, tối đa 8 client, kho đầu 10 và mỗi đơn mua 2 món. Kết quả mong đợi là 20 phản hồi `201` giống nhau, 1 đơn, 1 bản ghi khóa và kho còn 8. Bộ kiểm thử còn đối chiếu dữ liệu sau khi bỏ qua phản hồi, thay đổi nội dung, dùng cùng khóa ở hai tài khoản, gây lỗi ghi và hủy đồng thời.
+
+## 5. Kết quả kiểm thử Pha 1 trên Kaggle
 
 ### 5.1. Tổng quan môi trường kiểm thử
 
@@ -197,7 +267,7 @@ Chỉ số đánh giá:
 
   - Timeout: số request không nhận được phản hồi sau 60 giây.
 
-  - Tồn kho thực tế: số lượng tồn kho còn lại của sản phẩm sau khi chạy; Đơn trong DB: số đơn hàng thực tế được ghi nhận trogn DB.
+  - Tồn kho thực tế là số sản phẩm còn lại sau khi chạy. Số đơn trong DB được đối chiếu trực tiếp với dữ liệu đã lưu.
 
   - p95: thời gian phản hồi mà 95% request nhanh hơn hoặc bằng, tính cả request timeout.
 
@@ -250,7 +320,7 @@ Khi số lượng request đặt hàng đồng thời tăng cao, hệ thống ph
 
 | Nội dung | Vấn đề ở Phase 1 | Hướng cải tiến Phase 2 |
 | :--- | :--- | :--- |
-| Tính nhất quán dữ liệu khi xử lý đồng thời | Code hiện tại đã dùng cập nhật tồn kho có điều kiện để tránh trừ kho vượt số lượng còn lại. Tuy nhiên, bước giữ kho và ghi đơn vẫn commit riêng, nên chưa bảo đảm toàn bộ quy trình là một transaction nguyên tử. Các kết quả kiểm thử tải bên trên chưa xác nhận cơ chế mới. | Áp dụng cập nhật kho nguyên tử tại database và quản lý trừ kho, tạo đơn trong cùng một giao dịch. Đánh giá bằng đối soát dữ liệu sau mỗi mức tải: tổng số lượng đã bán cộng tồn kho còn lại phải bằng tồn kho ban đầu trong kịch bản chỉ đặt hàng. |
+| Tính nhất quán dữ liệu khi xử lý đồng thời | Pha 1 commit riêng bước giữ kho và ghi đơn. Khi ghi đơn lỗi, tồn kho có thể bị giảm dù không có đơn. | Đặt đơn và trừ kho trong cùng giao dịch. Đối soát tổng số lượng đã bán cộng tồn kho còn lại với tồn kho ban đầu trong kịch bản chỉ đặt hàng. |
 | Độ tin cậy khi gửi lại yêu cầu | Khi mạng chậm hoặc client timeout, khách có thể gửi lại yêu cầu dù lần trước vẫn đang được xử lý. Hai kịch bản hiện tại chưa đánh giá khả năng duy trì một kết quả giao dịch thống nhất trong tình huống này. | Dùng mã định danh yêu cầu để nhận biết các lần gửi lại của cùng một thao tác và trả về cùng kết quả. Kiểm thử gửi lặp khi đặt/hủy đơn và khi timeout, bảo đảm mỗi thao tác chỉ làm thay đổi đơn hàng, tồn kho một lần. |
 | Khả năng mở rộng | Notebook hiện chỉ kiểm thử backend với 1 worker, nên chưa đánh giá được hiệu quả khi chạy nhiều tiến trình hoặc nhiều máy chủ. Mọi yêu cầu trong mỗi lượt đều mua cùng một sản phẩm, vì vậy mở rộng backend vẫn phải giải quyết việc cùng cập nhật một dòng tồn kho. | Thử tăng số worker, sau đó đánh giá chạy nhiều máy chủ và phân phối yêu cầu giữa chúng. Điều chỉnh tổng số kết nối phù hợp với khả năng database. So sánh riêng từng cấu hình để xác định có phục vụ thêm người mua hay không, đồng thời kiểm tra kho vẫn chính xác. |
 | Bảo mật khi vận hành | Phase 1 sử dụng cấu hình và tài khoản thử nghiệm; các kịch bản hiện tại tập trung vào đặt hàng, chưa đánh giá mức bảo vệ trước việc dò mật khẩu hoặc gửi yêu cầu liên tục. Cần bổ sung đánh giá bảo mật trước khi vận hành thực tế. | Quản lý khóa ký token và mật khẩu database bằng cấu hình riêng cho từng môi trường; giới hạn tần suất đăng nhập và yêu cầu theo chính sách. Kiểm thử khả năng ngăn chặn lạm dụng, đồng thời bảo đảm người dùng hợp lệ vẫn sử dụng được hệ thống. |

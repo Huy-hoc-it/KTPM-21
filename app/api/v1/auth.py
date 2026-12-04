@@ -1,7 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.dependencies import get_auth_service, get_current_user
-from app.api.schemas import LoginRequest, TokenResponse, UserResponse
+from app.api.schemas import (
+    AUTH_REQUIRED,
+    LoginRequest,
+    LogoutResponse,
+    TokenResponse,
+    UserResponse,
+    error_response,
+)
 from app.domain.exceptions import UnauthorizedException
 from app.services.auth_service import AuthService
 
@@ -13,10 +20,16 @@ auth_protected_router = APIRouter(
     prefix="/auth",
     tags=["Auth"],
     dependencies=[Depends(get_current_user)],
+    responses={401: AUTH_REQUIRED},
 )
 
 
-@router.post("/login", response_model=TokenResponse, summary="Dang nhap")
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    summary="Dang nhap",
+    responses={401: error_response("Sai tên đăng nhập hoặc mật khẩu.")},
+)
 def login(payload: LoginRequest, auth_service: AuthService = Depends(get_auth_service)):
     """Dang nhap he thong va tra ve access token."""
     try:
@@ -26,9 +39,9 @@ def login(payload: LoginRequest, auth_service: AuthService = Depends(get_auth_se
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
 
 
-@auth_protected_router.post("/logout", summary="Dang xuat")
+@auth_protected_router.post("/logout", response_model=LogoutResponse, summary="Dang xuat")
 def logout():
-    """Dang xuat khoi he thong."""
+    """Xác nhận đăng xuất. JWT đã cấp vẫn còn hiệu lực đến khi hết hạn."""
     return {"message": "Dang xuat thanh cong"}
 
 
@@ -36,6 +49,7 @@ users_router = APIRouter(
     prefix="/users",
     tags=["Users"],
     dependencies=[Depends(get_current_user)],
+    responses={401: AUTH_REQUIRED},
 )
 
 

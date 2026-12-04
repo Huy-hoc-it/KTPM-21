@@ -35,22 +35,22 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "Invalid username or password.",
+            "description": "Sai tên đăng nhập hoặc mật khẩu.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -64,7 +64,7 @@
           "Auth"
         ],
         "summary": "Dang xuat",
-        "description": "Dang xuat khoi he thong.\n\nRequires a valid bearer token. The endpoint returns a message and does not revoke the stateless JWT.",
+        "description": "Xác nhận đăng xuất. JWT đã cấp vẫn còn hiệu lực đến khi hết hạn.",
         "operationId": "logout_api_v1_auth_logout_post",
         "responses": {
           "200": {
@@ -78,7 +78,7 @@
             }
           },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -101,7 +101,7 @@
           "Users"
         ],
         "summary": "Xem thong tin ca nhan",
-        "description": "Xem thong tin chi tiet cua tai khoan dang dang nhap.\n\nRequires a valid bearer token and returns the authenticated user profile.",
+        "description": "Xem thong tin chi tiet cua tai khoan dang dang nhap.",
         "operationId": "get_current_user_info_api_v1_users_me_get",
         "responses": {
           "200": {
@@ -115,7 +115,7 @@
             }
           },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -138,7 +138,7 @@
           "Flash Sale"
         ],
         "summary": "Danh sach san pham Flash Sale",
-        "description": "Xem danh sach cac san pham dang mo ban flash sale.\n\nPublic endpoint. Only ACTIVE products are loaded before applying filters.",
+        "description": "Lọc các sản phẩm ACTIVE. Giá tối thiểu không được vượt giá tối đa.",
         "operationId": "list_products_api_v1_products_get",
         "parameters": [
           {
@@ -155,9 +155,10 @@
                   "type": "null"
                 }
               ],
+              "description": "Tìm trong tên và mô tả, không phân biệt hoa thường.",
               "title": "Keyword"
             },
-            "description": "Optional case-insensitive substring in product name or description; maximum 100 characters."
+            "description": "Tìm trong tên và mô tả, không phân biệt hoa thường."
           },
           {
             "name": "min_price",
@@ -176,9 +177,10 @@
                   "type": "null"
                 }
               ],
+              "description": "Giá Flash Sale tối thiểu, gồm cả cận dưới.",
               "title": "Min Price"
             },
-            "description": "Inclusive filter on flash_sale_price; value must be non-negative and minimum cannot exceed maximum."
+            "description": "Giá Flash Sale tối thiểu, gồm cả cận dưới."
           },
           {
             "name": "max_price",
@@ -197,9 +199,10 @@
                   "type": "null"
                 }
               ],
+              "description": "Giá Flash Sale tối đa, gồm cả cận trên.",
               "title": "Max Price"
             },
-            "description": "Inclusive filter on flash_sale_price; value must be non-negative and minimum cannot exceed maximum."
+            "description": "Giá Flash Sale tối đa, gồm cả cận trên."
           },
           {
             "name": "in_stock_only",
@@ -207,10 +210,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
+              "description": "Chỉ lấy sản phẩm còn hàng.",
               "default": false,
               "title": "In Stock Only"
             },
-            "description": "When true, return only products with stock greater than zero."
+            "description": "Chỉ lấy sản phẩm còn hàng."
           },
           {
             "name": "sale_state",
@@ -221,20 +225,21 @@
                 {
                   "type": "string",
                   "enum": [
+                    "INACTIVE",
                     "UPCOMING",
-                    "AVAILABLE",
-                    "SOLD_OUT",
                     "ENDED",
-                    "INACTIVE"
+                    "SOLD_OUT",
+                    "AVAILABLE"
                   ]
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "Lọc trạng thái mở bán. INACTIVE trả danh sách rỗng.",
               "title": "Sale State"
             },
-            "description": "Derived state filter. The repository lists ACTIVE products only, so INACTIVE returns no products."
+            "description": "Lọc trạng thái mở bán. INACTIVE trả danh sách rỗng."
           }
         ],
         "responses": {
@@ -252,22 +257,22 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
           "400": {
-            "description": "Invalid price range or sale_state.",
+            "description": "Khoảng giá hoặc trạng thái mở bán không hợp lệ.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -279,7 +284,7 @@
           "Flash Sale"
         ],
         "summary": "Them san pham Flash Sale",
-        "description": "Admin them moi mot san pham vao danh sach flash sale.\n\nRequires a valid bearer token and role ADMIN.",
+        "description": "Admin them moi mot san pham vao danh sach flash sale.",
         "operationId": "create_product_api_v1_products_post",
         "security": [
           {
@@ -307,28 +312,8 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Product business validation failed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -338,11 +323,31 @@
             }
           },
           "403": {
-            "description": "ADMIN role required.",
+            "description": "Cần quyền ADMIN.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Thông tin sản phẩm không hợp lệ.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -381,22 +386,22 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
           "404": {
-            "description": "Product not found.",
+            "description": "Sản phẩm không tồn tại.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -408,7 +413,7 @@
           "Flash Sale"
         ],
         "summary": "Xoa san pham Flash Sale",
-        "description": "Admin xoa mot san pham khoi danh sach flash sale.\n\nRequires a valid bearer token and role ADMIN. Deletion fails when an order references the product.",
+        "description": "Admin xoa mot san pham khoi danh sach flash sale.",
         "operationId": "delete_product_api_v1_products__product_id__delete",
         "security": [
           {
@@ -431,18 +436,8 @@
           "204": {
             "description": "Successful Response"
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -452,7 +447,7 @@
             }
           },
           "403": {
-            "description": "ADMIN role required.",
+            "description": "Cần quyền ADMIN.",
             "content": {
               "application/json": {
                 "schema": {
@@ -462,7 +457,7 @@
             }
           },
           "404": {
-            "description": "Product not found.",
+            "description": "Sản phẩm không tồn tại.",
             "content": {
               "application/json": {
                 "schema": {
@@ -472,11 +467,21 @@
             }
           },
           "409": {
-            "description": "Product is referenced by an order.",
+            "description": "Sản phẩm đã có đơn hàng tham chiếu.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -488,7 +493,7 @@
           "Flash Sale"
         ],
         "summary": "Cap nhat san pham Flash Sale",
-        "description": "Admin cap nhat mot phan thong tin san pham flash sale.\n\nRequires a valid bearer token and role ADMIN. Stock cannot be changed through this operation.",
+        "description": "Admin cap nhat mot phan thong tin san pham flash sale.",
         "operationId": "update_product_api_v1_products__product_id__patch",
         "security": [
           {
@@ -528,28 +533,8 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Product business validation failed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -559,7 +544,17 @@
             }
           },
           "403": {
-            "description": "ADMIN role required.",
+            "description": "Cần quyền ADMIN.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Thông tin sản phẩm không hợp lệ.",
             "content": {
               "application/json": {
                 "schema": {
@@ -569,11 +564,21 @@
             }
           },
           "404": {
-            "description": "Product not found.",
+            "description": "Sản phẩm không tồn tại.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -587,7 +592,7 @@
           "Flash Sale"
         ],
         "summary": "Dieu chinh ton kho san pham",
-        "description": "Admin nhap them hoac xuat bot ton kho bang mot gia tri chenh lech.\n\nRequires a valid bearer token and role ADMIN. Resulting stock is limited to 0–1,000,000.",
+        "description": "Admin nhap them hoac xuat bot ton kho bang mot gia tri chenh lech.",
         "operationId": "adjust_product_stock_api_v1_products__product_id__stock_adjustments_post",
         "security": [
           {
@@ -627,28 +632,8 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid stock adjustment or resulting stock outside allowed range.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -658,7 +643,17 @@
             }
           },
           "403": {
-            "description": "ADMIN role required.",
+            "description": "Cần quyền ADMIN.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Điều chỉnh không hợp lệ hoặc tồn kho sau điều chỉnh ngoài khoảng 0–1.000.000.",
             "content": {
               "application/json": {
                 "schema": {
@@ -668,11 +663,21 @@
             }
           },
           "404": {
-            "description": "Product not found.",
+            "description": "Sản phẩm không tồn tại.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -685,12 +690,35 @@
         "tags": [
           "Orders"
         ],
-        "summary": "Dat mua san pham Flash Sale",
-        "description": "Khach hang dat mua san pham flash sale.\n\nRequires a valid bearer token. The authenticated user is the order owner. Stock reservation and order creation commit separately.",
+        "summary": "Đặt mua sản phẩm Flash Sale",
+        "description": "Cùng người dùng, khóa, sản phẩm và số lượng sẽ nhận lại phản hồi 201 ban đầu,\nkể cả sau khi hủy đơn. Khóa sai định dạng trả 422. Khi giao dịch bị rollback,\nkhóa được giải phóng. Nếu bỏ qua header, mỗi lần gửi là một lần đặt riêng.",
         "operationId": "create_order_api_v1_orders_post",
         "security": [
           {
             "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9._:-]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Khóa tùy chọn cho từng người dùng, phân biệt chữ hoa và chữ thường. Tạo khóa trước lần gửi đầu và giữ nguyên khóa khi thử lại cùng yêu cầu.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Khóa tùy chọn cho từng người dùng, phân biệt chữ hoa và chữ thường. Tạo khóa trước lần gửi đầu và giữ nguyên khóa khi thử lại cùng yêu cầu."
           }
         ],
         "requestBody": {
@@ -705,7 +733,7 @@
         },
         "responses": {
           "201": {
-            "description": "Successful Response",
+            "description": "Đơn vừa tạo hoặc phản hồi gốc của lần đặt thành công đầu tiên.",
             "content": {
               "application/json": {
                 "schema": {
@@ -714,18 +742,18 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
+          "401": {
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/HTTPError"
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid order, product unavailable, or insufficient stock.",
+            "description": "Không thể mua sản phẩm hoặc vượt giới hạn 20 món.",
             "content": {
               "application/json": {
                 "schema": {
@@ -734,12 +762,25 @@
               }
             }
           },
-          "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+          "409": {
+            "description": "Người dùng đã dùng khóa này với sản phẩm hoặc số lượng khác.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "IDEMPOTENCY_KEY_REUSED"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdempotencyConflictResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -751,7 +792,7 @@
           "Orders"
         ],
         "summary": "Danh sach don hang",
-        "description": "Xem danh sach don hang cua nguoi dung dang dang nhap.\n\nRequires a valid bearer token. Returns only the authenticated user’s orders, ordered newest first.",
+        "description": "Liệt kê đơn của người dùng đang đăng nhập, mới nhất trước.",
         "operationId": "list_orders_api_v1_orders_get",
         "security": [
           {
@@ -778,9 +819,10 @@
                   "type": "null"
                 }
               ],
+              "description": "Lọc trạng thái, không phân biệt hoa thường.",
               "title": "Status"
             },
-            "description": "Optional case-insensitive order status filter."
+            "description": "Lọc trạng thái, không phân biệt hoa thường."
           },
           {
             "name": "offset",
@@ -789,10 +831,11 @@
             "schema": {
               "type": "integer",
               "minimum": 0,
+              "description": "Số đơn hàng bỏ qua.",
               "default": 0,
               "title": "Offset"
             },
-            "description": "Number of user orders to skip; must be non-negative."
+            "description": "Số đơn hàng bỏ qua."
           },
           {
             "name": "limit",
@@ -802,10 +845,11 @@
               "type": "integer",
               "maximum": 100,
               "minimum": 1,
+              "description": "Số đơn tối đa trả về.",
               "default": 20,
               "title": "Limit"
             },
-            "description": "Maximum results; must be between 1 and 100."
+            "description": "Số đơn tối đa trả về."
           }
         ],
         "responses": {
@@ -823,18 +867,18 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
+          "401": {
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/HTTPError"
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid status filter or pagination values.",
+            "description": "Trạng thái lọc hoặc thông tin phân trang không hợp lệ.",
             "content": {
               "application/json": {
                 "schema": {
@@ -843,12 +887,12 @@
               }
             }
           },
-          "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+          "422": {
+            "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -862,7 +906,7 @@
           "Orders"
         ],
         "summary": "Thong ke don hang",
-        "description": "Tong hop so don hang va tong chi tieu cua nguoi dung.\n\nRequires a valid bearer token. Statistics are scoped to the authenticated user; total_spent includes every non-CANCELLED order, including PENDING.",
+        "description": "Tổng chi tiêu của người dùng gồm mọi đơn chưa hủy, kể cả đơn PENDING.",
         "operationId": "get_order_summary_api_v1_orders_summary_get",
         "responses": {
           "200": {
@@ -876,7 +920,7 @@
             }
           },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -899,7 +943,7 @@
           "Orders"
         ],
         "summary": "Chi tiet don hang",
-        "description": "Xem chi tiet mot don hang cu the.\n\nRequires a valid bearer token; only the order owner can read it.",
+        "description": "Chỉ chủ đơn được xem chi tiết đơn hàng.",
         "operationId": "get_order_api_v1_orders__order_id__get",
         "security": [
           {
@@ -929,18 +973,8 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -950,7 +984,7 @@
             }
           },
           "403": {
-            "description": "Order belongs to another user.",
+            "description": "Người dùng không phải chủ đơn.",
             "content": {
               "application/json": {
                 "schema": {
@@ -960,11 +994,21 @@
             }
           },
           "404": {
-            "description": "Order not found.",
+            "description": "Đơn hàng không tồn tại.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -977,8 +1021,8 @@
         "tags": [
           "Orders"
         ],
-        "summary": "Huy don hang",
-        "description": "Huy don hang va hoan lai so luong vao ton kho.\n\nRequires a valid bearer token; only the order owner can cancel a PENDING order. CANCELLED is committed before stock is restored.",
+        "summary": "Hủy đơn hàng",
+        "description": "Chỉ chủ đơn được hủy. Đơn PENDING chuyển sang CANCELLED và hoàn kho một lần.\nCác lượt hủy lặp hoặc đồng thời đều trả 200. Không cần Idempotency-Key.",
         "operationId": "cancel_order_api_v1_orders__order_id__cancel_post",
         "security": [
           {
@@ -999,7 +1043,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Đơn ở trạng thái CANCELLED, kể cả khi chủ đơn yêu cầu hủy lại.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1008,18 +1052,8 @@
               }
             }
           },
-          "422": {
-            "description": "Request validation error (path, query, or body).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Order is not PENDING, competing transition occurred, or stock restoration failed.",
+          "401": {
+            "description": "Thiếu hoặc sai thông tin xác thực.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1028,8 +1062,8 @@
               }
             }
           },
-          "401": {
-            "description": "Missing, invalid, or expired bearer token.",
+          "400": {
+            "description": "Trạng thái đơn không cho phép hủy hoặc không thể hoàn kho.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1039,7 +1073,7 @@
             }
           },
           "403": {
-            "description": "Order belongs to another user.",
+            "description": "Người dùng không phải chủ đơn.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1049,11 +1083,21 @@
             }
           },
           "404": {
-            "description": "Order or associated product not found.",
+            "description": "Đơn hàng không tồn tại.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1067,7 +1111,7 @@
           "System"
         ],
         "summary": "Kiem tra trang thai he thong",
-        "description": "Kiem tra tinh trang ket noi cua backend va co so du lieu.\n\nPublic. The response status field is always healthy; database reports connected or disconnected.",
+        "description": "Trạng thái backend luôn là healthy. Trường database cho biết kết quả kiểm tra kết nối.",
         "operationId": "health_check_health_get",
         "responses": {
           "200": {
@@ -1086,6 +1130,19 @@
   },
   "components": {
     "schemas": {
+      "HTTPError": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "HTTPError"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1098,6 +1155,43 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "healthy",
+            "title": "Status"
+          },
+          "database": {
+            "type": "string",
+            "enum": [
+              "connected",
+              "disconnected"
+            ],
+            "title": "Database"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "database"
+        ],
+        "title": "HealthResponse"
+      },
+      "IdempotencyConflictResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "const": "IDEMPOTENCY_KEY_REUSED",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "IdempotencyConflictResponse"
       },
       "LoginRequest": {
         "properties": {
@@ -1117,6 +1211,19 @@
         ],
         "title": "LoginRequest"
       },
+      "LogoutResponse": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "LogoutResponse"
+      },
       "OrderCreateRequest": {
         "properties": {
           "product_id": {
@@ -1126,10 +1233,10 @@
           },
           "quantity": {
             "type": "integer",
+            "maximum": 20.0,
             "exclusiveMinimum": 0.0,
             "title": "Quantity",
-            "maximum": 20,
-            "description": "Positive integer; maximum 20 items per order."
+            "description": "Mỗi đơn mua từ 1 đến 20 sản phẩm."
           }
         },
         "type": "object",
@@ -1170,13 +1277,13 @@
           },
           "status": {
             "type": "string",
-            "title": "Status",
             "enum": [
               "PENDING",
               "CONFIRMED",
               "COMPLETED",
               "CANCELLED"
-            ]
+            ],
+            "title": "Status"
           },
           "created_at": {
             "type": "string",
@@ -1260,7 +1367,7 @@
               }
             ],
             "title": "Original Price",
-            "description": "Positive decimal; maximum 9999999999.99 and at most two decimal places."
+            "description": "Giá dương, tối đa 9999999999.99 và có tối đa hai chữ số thập phân."
           },
           "flash_sale_price": {
             "anyOf": [
@@ -1273,7 +1380,7 @@
               }
             ],
             "title": "Flash Sale Price",
-            "description": "Positive decimal; maximum 9999999999.99 and at most two decimal places; lower than original_price."
+            "description": "Giá dương, tối đa 9999999999.99 và có tối đa hai chữ số thập phân."
           },
           "stock": {
             "type": "integer",
@@ -1313,7 +1420,7 @@
           "stock"
         ],
         "title": "ProductCreateRequest",
-        "description": "Business validation: normalized name is 1–200 characters; prices are positive, have at most two decimal places and at most 12 total digits; flash_sale_price must be lower than original_price; when both sale times are set, end_time must be later than start_time. New products start ACTIVE."
+        "description": "Sản phẩm mới ở trạng thái ACTIVE. Giá Flash Sale phải thấp hơn giá gốc.\nNếu có đủ hai mốc thời gian, giờ kết thúc phải sau giờ bắt đầu."
       },
       "ProductResponse": {
         "properties": {
@@ -1375,22 +1482,22 @@
           },
           "status": {
             "type": "string",
-            "title": "Status",
             "enum": [
               "ACTIVE",
               "INACTIVE"
-            ]
+            ],
+            "title": "Status"
           },
           "sale_state": {
             "type": "string",
-            "title": "Sale State",
             "enum": [
               "INACTIVE",
               "UPCOMING",
               "ENDED",
               "SOLD_OUT",
               "AVAILABLE"
-            ]
+            ],
+            "title": "Sale State"
           },
           "created_at": {
             "type": "string",
@@ -1414,13 +1521,13 @@
       "ProductStockAdjustmentRequest": {
         "properties": {
           "adjustment": {
+            "not": {
+              "const": 0
+            },
             "type": "integer",
             "maximum": 1000000.0,
             "minimum": -1000000.0,
-            "title": "Adjustment",
-            "not": {
-              "const": 0
-            }
+            "title": "Adjustment"
           }
         },
         "type": "object",
@@ -1428,7 +1535,7 @@
           "adjustment"
         ],
         "title": "ProductStockAdjustmentRequest",
-        "description": "Signed stock delta; zero is invalid."
+        "description": "Số dương để nhập kho, số âm để xuất kho. Giá trị 0 không hợp lệ."
       },
       "ProductUpdateRequest": {
         "properties": {
@@ -1470,7 +1577,7 @@
               }
             ],
             "title": "Original Price",
-            "description": "When supplied, positive decimal; maximum 9999999999.99 and at most two decimal places."
+            "description": "Giá dương, tối đa 9999999999.99 và có tối đa hai chữ số thập phân."
           },
           "flash_sale_price": {
             "anyOf": [
@@ -1486,7 +1593,7 @@
               }
             ],
             "title": "Flash Sale Price",
-            "description": "When supplied, positive decimal; maximum 9999999999.99 and at most two decimal places."
+            "description": "Giá dương, tối đa 9999999999.99 và có tối đa hai chữ số thập phân."
           },
           "start_time": {
             "anyOf": [
@@ -1530,7 +1637,7 @@
         },
         "type": "object",
         "title": "ProductUpdateRequest",
-        "description": "Partial update; provide at least one field. Stock is excluded and must be changed through the stock-adjustments endpoint. Resulting prices and sale times must satisfy the same product rules as creation."
+        "description": "Gửi ít nhất một trường. Giá và thời gian sau khi sửa phải hợp lệ như khi tạo.\nDùng stock-adjustments để điều chỉnh tồn kho."
       },
       "TokenResponse": {
         "properties": {
@@ -1630,52 +1737,6 @@
           "type"
         ],
         "title": "ValidationError"
-      },
-      "HTTPError": {
-        "type": "object",
-        "properties": {
-          "detail": {
-            "type": "string",
-            "title": "Detail"
-          }
-        },
-        "required": [
-          "detail"
-        ],
-        "title": "HTTPError"
-      },
-      "LogoutResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "message"
-        ],
-        "title": "LogoutResponse"
-      },
-      "HealthResponse": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "healthy"
-          },
-          "database": {
-            "type": "string",
-            "enum": [
-              "connected",
-              "disconnected"
-            ]
-          }
-        },
-        "required": [
-          "status",
-          "database"
-        ],
-        "title": "HealthResponse"
       }
     },
     "securitySchemes": {

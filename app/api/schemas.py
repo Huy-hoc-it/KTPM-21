@@ -1,7 +1,24 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class HTTPError(BaseModel):
+    detail: str
+
+
+def error_response(description: str) -> dict:
+    return {"model": HTTPError, "description": description}
+
+
+AUTH_REQUIRED = error_response("Thiếu hoặc sai thông tin xác thực.")
+
+
+class HealthResponse(BaseModel):
+    status: Literal["healthy"]
+    database: Literal["connected", "disconnected"]
 
 
 # Schemas cho xac thuc va nguoi dung
@@ -15,6 +32,10 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class LogoutResponse(BaseModel):
+    message: str
+
+
 class UserResponse(BaseModel):
     id: UUID
     username: str
@@ -24,11 +45,24 @@ class UserResponse(BaseModel):
 
 
 # Schemas cho san pham
+ProductStatus = Annotated[str, Field(json_schema_extra={"enum": ["ACTIVE", "INACTIVE"]})]
+SaleState = Annotated[
+    str, Field(json_schema_extra={"enum": ["INACTIVE", "UPCOMING", "ENDED", "SOLD_OUT", "AVAILABLE"]})
+]
+PRICE_DESCRIPTION = "Giá dương, tối đa 9999999999.99 và có tối đa hai chữ số thập phân."
+
+
 class ProductCreateRequest(BaseModel):
+    """Sản phẩm mới ở trạng thái ACTIVE. Giá Flash Sale phải thấp hơn giá gốc.
+    Nếu có đủ hai mốc thời gian, giờ kết thúc phải sau giờ bắt đầu.
+    """
+
     name: str = Field(..., min_length=1, max_length=200)
     description: str | None = None
-    original_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    flash_sale_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
+    original_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description=PRICE_DESCRIPTION)
+    flash_sale_price: Decimal = Field(
+        ..., gt=0, max_digits=12, decimal_places=2, description=PRICE_DESCRIPTION
+    )
     stock: int = Field(..., ge=0)
     start_time: datetime | None = None
     end_time: datetime | None = None
@@ -63,13 +97,21 @@ class ProductCreateRequest(BaseModel):
 
 
 class ProductUpdateRequest(BaseModel):
+    """Gửi ít nhất một trường. Giá và thời gian sau khi sửa phải hợp lệ như khi tạo.
+    Dùng stock-adjustments để điều chỉnh tồn kho.
+    """
+
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
-    original_price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
-    flash_sale_price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    original_price: Decimal | None = Field(
+        None, gt=0, max_digits=12, decimal_places=2, description=PRICE_DESCRIPTION
+    )
+    flash_sale_price: Decimal | None = Field(
+        None, gt=0, max_digits=12, decimal_places=2, description=PRICE_DESCRIPTION
+    )
     start_time: datetime | None = None
     end_time: datetime | None = None
-    status: str | None = None
+    status: ProductStatus | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -97,7 +139,9 @@ class ProductUpdateRequest(BaseModel):
 
 
 class ProductStockAdjustmentRequest(BaseModel):
-    adjustment: int = Field(..., ge=-1_000_000, le=1_000_000)
+    """Số dương để nhập kho, số âm để xuất kho. Giá trị 0 không hợp lệ."""
+
+    adjustment: int = Field(..., ge=-1_000_000, le=1_000_000, json_schema_extra={"not": {"const": 0}})
 
     @field_validator("adjustment")
     @classmethod
@@ -116,15 +160,27 @@ class ProductResponse(BaseModel):
     stock: int
     start_time: datetime | None = None
     end_time: datetime | None = None
-    status: str
-    sale_state: str
+    status: ProductStatus
+    sale_state: SaleState
     created_at: datetime
 
 
 # Schemas cho don hang
+OrderStatus = Annotated[
+    str, Field(json_schema_extra={"enum": ["PENDING", "CONFIRMED", "COMPLETED", "CANCELLED"]})
+]
+
+
 class OrderCreateRequest(BaseModel):
     product_id: UUID
-    quantity: int = Field(..., gt=0)
+    # Keep the upper bound in the service so quantities over 20 still return HTTP 400.
+    quantity: int = Field(
+        ..., gt=0, json_schema_extra={"maximum": 20}, description="Mỗi đơn mua từ 1 đến 20 sản phẩm."
+    )
+
+
+class IdempotencyConflictResponse(BaseModel):
+    detail: Literal["IDEMPOTENCY_KEY_REUSED"]
 
 
 class OrderResponse(BaseModel):
@@ -134,7 +190,7 @@ class OrderResponse(BaseModel):
     quantity: int
     unit_price: Decimal
     total_price: Decimal
-    status: str
+    status: OrderStatus
     created_at: datetime
 
 
