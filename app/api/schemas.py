@@ -1,7 +1,10 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+
+from app.core.datetime_utils import to_utc
 
 
 # Schemas cho xac thuc va nguoi dung
@@ -24,14 +27,17 @@ class UserResponse(BaseModel):
 
 
 # Schemas cho san pham
+SaleTime = Annotated[datetime, AfterValidator(to_utc)]
+
+
 class ProductCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: str | None = None
     original_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     flash_sale_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     stock: int = Field(..., ge=0)
-    start_time: datetime | None = None
-    end_time: datetime | None = None
+    start_time: SaleTime | None = None
+    end_time: SaleTime | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -67,8 +73,8 @@ class ProductUpdateRequest(BaseModel):
     description: str | None = None
     original_price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     flash_sale_price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
-    start_time: datetime | None = None
-    end_time: datetime | None = None
+    start_time: SaleTime | None = None
+    end_time: SaleTime | None = None
     status: str | None = None
 
     @field_validator("name", mode="before")

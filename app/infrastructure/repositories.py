@@ -88,34 +88,34 @@ class SqlAlchemyProductRepository(ProductRepository):
             created_at=product.created_at,
         )
         self.db.add(model)
-        self.db.commit()
-        self.db.refresh(model)
+        self.db.flush()
         return self._to_entity(model)
 
-    def update(self, product: Product) -> Product:
-        model = self.db.query(ProductModel).filter(ProductModel.id == product.id).first()
-        if not model:
-            raise ConflictException("San pham khong con ton tai de cap nhat")
-        model.name = product.name
-        model.description = product.description
-        model.original_price = product.original_price
-        model.flash_sale_price = product.flash_sale_price
-        model.stock = product.stock
-        model.start_time = product.start_time
-        model.end_time = product.end_time
-        model.status = product.status
-        self.db.commit()
-        self.db.refresh(model)
+    def get_by_id_for_update(self, product_id: UUID) -> Product | None:
+        model = self.db.get(ProductModel, product_id, with_for_update=True)
+        return self._to_entity(model) if model else None
+
+    def update(self, product: Product, provided_fields: set[str]) -> Product:
+        changes = {field: getattr(product, field) for field in provided_fields}
+        statement = (
+            update(ProductModel)
+            .where(ProductModel.id == product.id)
+            .values(**changes)
+            .returning(ProductModel)
+        )
+        model = self.db.scalars(statement).one()
         return self._to_entity(model)
 
-    def update_stock(self, product_id: UUID, new_stock: int) -> Product | None:
-        model = self.db.query(ProductModel).filter(ProductModel.id == product_id).first()
-        if not model:
-            return None
-        model.stock = new_stock
-        self.db.commit()
-        self.db.refresh(model)
-        return self._to_entity(model)
+    def adjust_stock(self, product_id: UUID, adjustment: int, max_stock: int) -> Product | None:
+        new_stock = ProductModel.stock + adjustment
+        statement = (
+            update(ProductModel)
+            .where(ProductModel.id == product_id, new_stock.between(0, max_stock))
+            .values(stock=new_stock)
+            .returning(ProductModel)
+        )
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
 
     def reserve_stock(self, product_id: UUID, quantity: int) -> Product | None:
         # Lay khoa truoc khi kiem tra gio, vi flash sale co the ket thuc trong luc cho.
@@ -157,10 +157,9 @@ class SqlAlchemyProductRepository(ProductRepository):
             return False
         self.db.delete(model)
         try:
-            self.db.commit()
+            self.db.flush()
         except IntegrityError:
             # San pham da co don hang tham chieu (khoa ngoai orders.product_id)
-            self.db.rollback()
             raise ConflictException("San pham da co don hang, khong the xoa")
         return True
 

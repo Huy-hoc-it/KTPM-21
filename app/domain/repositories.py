@@ -34,11 +34,15 @@ class ProductRepository(ABC):
         pass
 
     @abstractmethod
-    def update(self, product: Product) -> Product:
+    def get_by_id_for_update(self, product_id: UUID) -> Product | None:
         pass
 
     @abstractmethod
-    def update_stock(self, product_id: UUID, new_stock: int) -> Product | None:
+    def update(self, product: Product, provided_fields: set[str]) -> Product:
+        pass
+
+    @abstractmethod
+    def adjust_stock(self, product_id: UUID, adjustment: int, max_stock: int) -> Product | None:
         pass
 
     @abstractmethod

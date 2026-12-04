@@ -38,7 +38,7 @@ def get_auth_service(user_repo: UserRepository = Depends(get_user_repository)) -
 
 
 def get_product_service(product_repo: ProductRepository = Depends(get_product_repository)) -> ProductService:
-    return ProductService(product_repo)
+    return ProductService(product_repo, unit_of_work)
 
 
 def get_order_service(
