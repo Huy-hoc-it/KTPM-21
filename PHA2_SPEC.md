@@ -90,6 +90,8 @@ Giao diện chung của người 1 và 2 là `create_order(user_id, product_id, 
 
 ### FR-05 Giới hạn tải và readiness
 
+Chi tiết cấu hình, hành vi và kiểm thử của Người 3 nằm trong [đặc tả FR-05](PHA2_FR05_SPEC.md).
+
 - Dùng **một giới hạn chung 16 suất mỗi worker** cho `POST /api/v1/orders` và `POST /api/v1/orders/{order_id}/cancel`. Thử lấy suất trước khi truy cập DB. Nếu có suất, yêu cầu tiếp tục qua xác thực và phân quyền. Giải phóng suất khi công việc kết thúc và tài nguyên DB đã được trả về, kể cả khi xảy ra lỗi.
 - Mỗi yêu cầu giữ tối đa một kết nối cùng lúc. Kết thúc thao tác DB của bước xác thực trước khi mở transaction nghiệp vụ. Trả kết nối ngay khi thao tác DB kết thúc. Ghi số lần hết suất, số lần hết thời gian chờ pool, thời gian chờ lấy kết nối và thời gian giữ kết nối.
 - Giữ một worker cho phép so sánh chính. Mặc định của C là 16 suất mỗi worker và thời gian chờ lấy kết nối là 1 giây. Cho phép chỉnh qua biến môi trường. Người 3 đặt giới hạn hữu hạn cho thời gian kết nối, chờ khóa và chạy câu lệnh, rồi bàn giao giá trị cho người 4 ghi vào cấu hình benchmark. Ghi lại cấu hình trước khi chạy bộ đo chính thức.

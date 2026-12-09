@@ -25,3 +25,16 @@
 
 - Ghi log có cấu trúc cho từng lần từ chối vì hết suất, cạn pool và lỗi DB. Ghi thời gian lấy kết nối (gồm thời gian chờ, kết nối hoặc kiểm tra lại kết nối) và thời gian từ lúc lấy được đến lúc trả về pool. Tên trường và cách bật log được ghi trong README.
 - Kiểm tra nghẽn trên A bằng log và `pg_stat_activity`. Kiểm tra QA-06 với luồng mua và lượt thăm dò đọc, QA-07 với khởi động lại DB. Bàn giao cấu hình một worker, tệp cấu hình và bộ test có thể chạy lại. Phép đo chính thức A/B/C dùng cùng Kaggle CPU và do Người 4 tổng hợp sau khi có B.
+
+## 5. Kết quả kiểm tra cục bộ
+
+Mỗi dòng là một lượt 1.000 yêu cầu mua cùng một sản phẩm, kho đầu 10.000, một worker, PostgreSQL 16 trong Docker và timeout đọc đơn hàng phía client 6 giây. Thăm dò API đọc song song và kiểm tra lại trong 5 giây sau tải. Bản A + FR-05 dùng giới hạn 16 suất. Số liệu dưới đây phục vụ kiểm tra chức năng và chẩn đoán. Tiêu chí hiệu năng của Pha 2 được đánh giá bằng các lượt lặp trên Kaggle CPU.
+
+| Phiên bản | Client | HTTP 201 | HTTP 503 do hết suất | Timeout mua | Thăm dò đọc thành công | Đơn trong DB / kho cuối |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A `f75cb37` | 100 | 0 | 0 | 1.000 | 1/61 | 30 / 9.970 tại thời điểm kiểm tra |
+| A + FR-05 | 10 | 1.000 | 0 | 0 | 21/21 | 1.000 / 9.000 |
+| A + FR-05 | 100 | 870 | 130 | 0 | 8/8 | 870 / 9.130 |
+| A + FR-05 | 200 | 811 | 189 | 0 | 7/7 | 811 / 9.189 |
+
+Ở A, quan sát được 30 kết nối cùng ở trạng thái `idle in transaction`, log báo cạn pool và lượt đọc sau tải vẫn thất bại trong cửa sổ 5 giây. Ở A + FR-05, log ghi nhận 0 lần cạn pool trong ba lượt thử. Kết quả tại 100 và 200 client thể hiện đánh đổi giữa số đơn được chấp nhận và khả năng phục vụ API đọc. Khi ghép B, chạy lại [test tích hợp FR-05](tests/integration/test_fr05.py) và ma trận Kaggle theo đặc tả chung.
