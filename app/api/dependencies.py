@@ -1,3 +1,4 @@
+from typing import Annotated
 from uuid import UUID
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -18,13 +19,15 @@ from app.services.product_service import ProductService
 from app.services.order_service import OrderService
 
 security_scheme = HTTPBearer(auto_error=False)
+# The session and order guard unwind in reverse order before the response is sent.
+DatabaseSession = Annotated[Session, Depends(get_db, scope="function")]
 
 
-def get_user_repository(db: Session = Depends(get_db)) -> UserRepository:
+def get_user_repository(db: DatabaseSession) -> UserRepository:
     return SqlAlchemyUserRepository(db)
 
 
-def get_product_repository(db: Session = Depends(get_db)) -> ProductRepository:
+def get_product_repository(db: DatabaseSession) -> ProductRepository:
     return SqlAlchemyProductRepository(db)
 
 
@@ -36,7 +39,7 @@ def get_product_service(product_repo: ProductRepository = Depends(get_product_re
     return ProductService(product_repo)
 
 
-def get_order_service(db: Session = Depends(get_db)) -> OrderService:
+def get_order_service(db: DatabaseSession) -> OrderService:
     return OrderService(SqlAlchemyOrderUnitOfWork(db))
 
 

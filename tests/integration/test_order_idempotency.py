@@ -13,13 +13,14 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.api.v1.orders import router
-from app.core.database import get_db
+from app.core.config import Settings
+from app.core.database import create_db_engine, get_db
 from app.core.security import create_access_token
 from app.domain.exceptions import ConflictException
 from app.domain.models import Order
@@ -37,7 +38,9 @@ def database():
     with admin.begin() as connection:
         connection.execute(CreateSchema(schema))
     scoped_url = make_url(url).update_query_dict({"options": f"-csearch_path={schema}"})
-    engine = create_engine(scoped_url)
+    engine = create_db_engine(
+        Settings(DATABASE_URL=scoped_url.render_as_string(hide_password=False), DB_LOCK_TIMEOUT_MS=250)
+    )
     try:
         yield engine
     finally:
@@ -399,3 +402,18 @@ def test_rejected_order_can_retry_after_restock(client, order, database):
     with Session(database) as db:
         assert db.get(ProductModel, order.product_id).stock == 0
         assert db.scalars(select(OrderModel)).one().quantity == 11
+
+
+def test_order_releases_auth_connection_before_starting_the_write(client, order, database):
+    events = []
+    event.listen(database, "checkout", lambda *_: events.append("checkout"))
+    event.listen(database, "checkin", lambda *_: events.append("checkin"))
+    data = {"product_id": str(order.product_id), "quantity": 2}
+    created = client.post("/api/v1/orders", json=data, headers={"Idempotency-Key": "session-1"})
+    assert created.status_code == 201
+    assert events == ["checkout", "checkin", "checkout", "checkin"]
+
+    events.clear()
+    cancelled = client.post(f"/api/v1/orders/{created.json()['id']}/cancel")
+    assert cancelled.status_code == 200
+    assert events == ["checkout", "checkin", "checkout", "checkin"]

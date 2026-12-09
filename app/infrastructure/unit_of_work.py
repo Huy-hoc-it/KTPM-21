@@ -1,7 +1,4 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
-
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 from app.infrastructure.repositories import (
     SqlAlchemyOrderIdempotencyRepository,
@@ -17,12 +14,5 @@ class SqlAlchemyOrderUnitOfWork:
         self.products = SqlAlchemyProductRepository(db)
         self.idempotency = SqlAlchemyOrderIdempotencyRepository(db)
 
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        # Authentication can already have started a transaction on this request's session.
-        try:
-            yield
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            raise
+    def transaction(self) -> SessionTransaction:
+        return self.db.begin()

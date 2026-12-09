@@ -9,6 +9,6 @@ class OrderUnitOfWork(Protocol):
     products: ProductRepository
     idempotency: OrderIdempotencyRepository
 
-    def transaction(self) -> AbstractContextManager[None]:
+    def transaction(self) -> AbstractContextManager[object]:
         """Commit all order writes together on success, or roll them all back."""
         ...

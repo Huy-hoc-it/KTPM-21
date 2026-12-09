@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from uuid import UUID
 from pydantic import TypeAdapter
 from sqlalchemy import func, or_, update
@@ -16,8 +17,12 @@ from app.domain.repositories import (
 from app.infrastructure.models import UserModel, ProductModel, OrderModel, OrderIdempotencyModel
 
 
-class SqlAlchemyUserRepository(UserRepository):
+def _read_transaction(db: Session):
+    """Finish standalone reads immediately. Reads inside a Unit of Work share its transaction."""
+    return nullcontext() if db.in_transaction() else db.begin()
 
+
+class SqlAlchemyUserRepository(UserRepository):
     def __init__(self, db: Session):
         self.db = db
 
@@ -32,12 +37,14 @@ class SqlAlchemyUserRepository(UserRepository):
         )
 
     def get_by_id(self, user_id: UUID) -> User | None:
-        model = self.db.query(UserModel).filter(UserModel.id == user_id).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.get(UserModel, user_id)
+            return self._to_entity(model) if model else None
 
     def get_by_username(self, username: str) -> User | None:
-        model = self.db.query(UserModel).filter(UserModel.username == username).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.query(UserModel).filter(UserModel.username == username).first()
+            return self._to_entity(model) if model else None
 
     def create(self, user: User) -> User:
         model = UserModel(
@@ -55,7 +62,6 @@ class SqlAlchemyUserRepository(UserRepository):
 
 
 class SqlAlchemyProductRepository(ProductRepository):
-
     def __init__(self, db: Session):
         self.db = db
 
@@ -74,12 +80,14 @@ class SqlAlchemyProductRepository(ProductRepository):
         )
 
     def get_by_id(self, product_id: UUID) -> Product | None:
-        model = self.db.query(ProductModel).filter(ProductModel.id == product_id).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.get(ProductModel, product_id)
+            return self._to_entity(model) if model else None
 
     def list_active(self) -> list[Product]:
-        models = self.db.query(ProductModel).filter(ProductModel.status == "ACTIVE").all()
-        return [self._to_entity(m) for m in models]
+        with _read_transaction(self.db):
+            models = self.db.query(ProductModel).filter(ProductModel.status == "ACTIVE").all()
+            return [self._to_entity(m) for m in models]
 
     def create(self, product: Product) -> Product:
         model = ProductModel(
@@ -168,7 +176,6 @@ class SqlAlchemyProductRepository(ProductRepository):
 
 
 class SqlAlchemyOrderRepository(OrderRepository):
-
     def __init__(self, db: Session):
         self.db = db
 
@@ -185,8 +192,9 @@ class SqlAlchemyOrderRepository(OrderRepository):
         )
 
     def get_by_id(self, order_id: UUID) -> Order | None:
-        model = self.db.get(OrderModel, order_id, populate_existing=True)
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.get(OrderModel, order_id, populate_existing=True)
+            return self._to_entity(model) if model else None
 
     def list_by_user_id(
         self,
@@ -201,8 +209,8 @@ class SqlAlchemyOrderRepository(OrderRepository):
         query = query.order_by(OrderModel.created_at.desc()).offset(offset)
         if limit is not None:
             query = query.limit(limit)
-        models = query.all()
-        return [self._to_entity(m) for m in models]
+        with _read_transaction(self.db):
+            return [self._to_entity(m) for m in query.all()]
 
     def create(self, order: Order) -> Order:
         model = OrderModel(
