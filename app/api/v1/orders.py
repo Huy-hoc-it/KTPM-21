@@ -2,6 +2,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 
 from app.api.dependencies import get_order_service, get_current_user
+from app.api.order_capacity import order_write_guard
 from app.api.schemas import (
     AUTH_REQUIRED,
     IdempotencyConflictResponse,
@@ -9,6 +10,7 @@ from app.api.schemas import (
     OrderResponse,
     OrderStatus,
     OrderSummaryResponse,
+    OrderUnavailableResponse,
     error_response,
 )
 from app.domain.exceptions import (
@@ -25,13 +27,40 @@ from app.services.order_service import OrderService
 router = APIRouter(
     prefix="/orders",
     tags=["Orders"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(order_write_guard, scope="function"), Depends(get_current_user)],
     responses={401: AUTH_REQUIRED},
 )
 
 ORDER_ACCESS_ERRORS = {
     403: error_response("Người dùng không phải chủ đơn."),
     404: error_response("Đơn hàng không tồn tại."),
+}
+
+ORDER_UNAVAILABLE = {
+    "model": OrderUnavailableResponse,
+    "description": "Hết suất xử lý hoặc PostgreSQL tạm thời không sẵn sàng. Chờ ít nhất một giây trước khi thử lại.",
+    "headers": {
+        "Retry-After": {
+            "description": "Thời gian chờ tối thiểu tính bằng giây.",
+            "required": True,
+            "schema": {"type": "string", "const": "1"},
+            "example": "1",
+        }
+    },
+    "content": {
+        "application/json": {
+            "examples": {
+                "capacity": {
+                    "summary": "Đã hết suất, yêu cầu chưa truy cập DB.",
+                    "value": {"detail": "ORDER_CAPACITY_EXCEEDED"},
+                },
+                "database": {
+                    "summary": "Lỗi kết nối hoặc hết thời gian chờ DB.",
+                    "value": {"detail": "DB_TEMPORARILY_UNAVAILABLE"},
+                },
+            }
+        }
+    },
 }
 
 
@@ -48,6 +77,7 @@ ORDER_ACCESS_ERRORS = {
             "description": "Người dùng đã dùng khóa này với sản phẩm hoặc số lượng khác.",
             "content": {"application/json": {"example": {"detail": "IDEMPOTENCY_KEY_REUSED"}}},
         },
+        503: ORDER_UNAVAILABLE,
     },
 )
 def create_order(
@@ -69,6 +99,7 @@ def create_order(
     """Cùng người dùng, khóa, sản phẩm và số lượng sẽ nhận lại phản hồi 201 ban đầu,
     kể cả sau khi hủy đơn. Khóa sai định dạng trả 422. Khi giao dịch bị rollback,
     khóa được giải phóng. Nếu bỏ qua header, mỗi lần gửi là một lần đặt riêng.
+    Khi nhận 503, đợi theo Retry-After và gửi lại cùng khóa và nội dung.
     """
     try:
         order = order_service.create_order(
@@ -177,6 +208,7 @@ def get_order(
     responses={
         400: error_response("Trạng thái đơn không cho phép hủy hoặc không thể hoàn kho."),
         **ORDER_ACCESS_ERRORS,
+        503: ORDER_UNAVAILABLE,
     },
 )
 def cancel_order(
@@ -186,6 +218,7 @@ def cancel_order(
 ):
     """Chỉ chủ đơn được hủy. Đơn PENDING chuyển sang CANCELLED và hoàn kho một lần.
     Các lượt hủy lặp hoặc đồng thời đều trả 200. Không cần Idempotency-Key.
+    Khi nhận 503, đợi theo Retry-After rồi thử lại trên cùng mã đơn.
     """
     try:
         order = order_service.cancel_order(order_id, request.state.user.id)

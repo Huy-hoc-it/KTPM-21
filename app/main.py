@@ -1,11 +1,14 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import get_db, migrate_database
-from app.api.schemas import HealthResponse
+from app.core.database import migrate_database
+from app.api.dependencies import DatabaseSession
+from app.api.schemas import HealthResponse, NotReadyResponse, ReadyResponse
 from app.api.v1.router import api_router
 
 
@@ -29,16 +32,33 @@ app = FastAPI(
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
 
-@app.get("/health", tags=["System"], response_model=HealthResponse, summary="Kiem tra trang thai he thong")
-def health_check(db: Session = Depends(get_db)):
-    """Trạng thái backend luôn là healthy. Trường database cho biết kết quả kiểm tra kết nối."""
+def database_available(db: Session) -> bool:
     try:
-        db.execute(text("SELECT 1"))
-        db_status = "connected"
-    except Exception:
-        db_status = "disconnected"
+        with db.begin():
+            return db.scalar(text("SELECT 1")) == 1
+    except SQLAlchemyError:
+        return False
 
+
+@app.get(
+    "/ready",
+    tags=["System"],
+    summary="Kiểm tra khả năng truy cập PostgreSQL",
+    response_model=ReadyResponse,
+    response_description="Truy vấn kiểm tra thành công.",
+    responses={503: {"model": NotReadyResponse, "description": "Không thể truy vấn PostgreSQL."}},
+)
+def readiness(db: DatabaseSession):
+    """Kiểm tra kết nối bằng SELECT 1. Endpoint công khai, không dùng suất đặt hàng."""
+    if not database_available(db):
+        return JSONResponse(status_code=503, content={"status": "not_ready"})
+    return {"status": "ready"}
+
+
+@app.get("/health", tags=["System"], response_model=HealthResponse, summary="Kiem tra trang thai he thong")
+def health_check(db: DatabaseSession):
+    """Trạng thái backend luôn là healthy. Trường database cho biết kết quả kiểm tra kết nối."""
     return {
         "status": "healthy",
-        "database": db_status,
+        "database": "connected" if database_available(db) else "disconnected",
     }

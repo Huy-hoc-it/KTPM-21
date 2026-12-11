@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from threading import Event
+from threading import BoundedSemaphore, Event
 from uuid import uuid4
 
 import pytest
@@ -18,6 +18,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.api import order_capacity
 from app.api.v1.orders import router
 from app.core.config import Settings
 from app.core.database import create_db_engine, get_db
@@ -417,3 +418,64 @@ def test_order_releases_auth_connection_before_starting_the_write(client, order,
     cancelled = client.post(f"/api/v1/orders/{created.json()['id']}/cancel")
     assert cancelled.status_code == 200
     assert events == ["checkout", "checkin", "checkout", "checkin"]
+
+
+def test_slot_is_free_when_the_client_receives_a_success_response(monkeypatch, client, order):
+    slot = BoundedSemaphore(1)
+    monkeypatch.setattr(order_capacity, "_slots", slot)
+    available = []
+
+    # Observe the first response bytes. TestClient.post() alone also waits for cleanup.
+    async def observe_response(scope, receive, send):
+        async def forward(message):
+            if message["type"] == "http.response.start":
+                acquired = slot.acquire(blocking=False)
+                available.append(acquired)
+                if acquired:
+                    slot.release()
+            await send(message)
+
+        await client.app(scope, receive, forward)
+
+    probe = TestClient(observe_response, headers=client.headers)
+    try:
+        data = {"product_id": str(order.product_id), "quantity": 2}
+        created = probe.post("/api/v1/orders", json=data)
+        assert created.status_code == 201
+        assert probe.post(f"/api/v1/orders/{created.json()['id']}/cancel").status_code == 200
+        assert available == [True, True]
+    finally:
+        probe.close()
+
+
+def test_lock_timeout_releases_key_and_allows_safe_retries(client, order, database):
+    data = {"product_id": str(order.product_id), "quantity": 2}
+    headers = {"Idempotency-Key": "retry-after-lock"}
+
+    def assert_db_unavailable(response):
+        assert response.status_code == 503
+        assert response.json() == {"detail": "DB_TEMPORARILY_UNAVAILABLE"}
+        assert response.headers["Retry-After"] == "1"
+
+    with database.begin() as blocker:
+        blocker.execute(select(ProductModel.id).where(ProductModel.id == order.product_id).with_for_update())
+        assert_db_unavailable(client.post("/api/v1/orders", headers=headers, json=data))
+        assert blocker.scalar(select(OrderIdempotencyModel.order_id)) is None
+        assert blocker.scalar(select(OrderIdempotencyModel.user_id)) is None
+        assert blocker.scalar(select(OrderModel.id)) is None
+        assert blocker.scalar(select(ProductModel.stock)) == 10
+
+    created = client.post("/api/v1/orders", headers=headers, json=data)
+    assert created.status_code == 201
+    url = f"/api/v1/orders/{created.json()['id']}/cancel"
+    with database.begin() as blocker:
+        blocker.execute(select(ProductModel.id).where(ProductModel.id == order.product_id).with_for_update())
+        assert_db_unavailable(client.post(url))
+        assert blocker.scalar(select(OrderModel.status)) == "PENDING"
+        assert blocker.scalar(select(ProductModel.stock)) == 8
+
+    assert client.post(url).status_code == 200
+    assert client.post("/api/v1/orders", headers=headers, json=data).json() == created.json()
+    with Session(database) as db:
+        assert db.scalars(select(OrderModel)).one().status == "CANCELLED"
+        assert db.get(ProductModel, order.product_id).stock == 10

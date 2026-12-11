@@ -1,6 +1,6 @@
 # Hệ thống đặt hàng Flash Sale
 
-Pha 2 bổ sung giao dịch đặt và hủy đơn, cùng cơ chế chống tạo đơn trùng khi client gửi lại yêu cầu. Xem [hợp đồng API đặt hàng](#đặt-đơn-và-gửi-lại-yêu-cầu), [cách kiểm thử QA-03](#kiểm-thử-qa-03) và [đặc tả Pha 2](PHA2_SPEC.md). Các số liệu Kaggle ở mục 5 thuộc Pha 1.
+Pha 2 bổ sung giao dịch đặt và hủy đơn, chống tạo đơn trùng khi gửi lại, giới hạn số yêu cầu ghi đồng thời và kiểm tra kết nối PostgreSQL. Xem [cách đặt đơn](#đặt-đơn-và-gửi-lại-yêu-cầu), [cách xử lý lỗi 503](#thử-lại-khi-đặt-hoặc-hủy-đơn-gặp-lỗi-503), [cấu hình chạy](#cấu-hình-giới-hạn-tải-và-postgresql) và [đặc tả Pha 2](PHA2_SPEC.md). Các số liệu Kaggle ở mục 5 thuộc Pha 1.
 
 ## 1. Mô tả bài toán và nghiệp vụ cơ bản
 
@@ -31,6 +31,7 @@ flowchart TB
     subgraph Presentation["Presentation Layer"]
         AuthAPI["Auth API"]
         ProductAPI["Product API"]
+        Capacity["Giới hạn chung cho đặt và hủy đơn"]
         OrderAPI["Order API"]
     end
     subgraph Business["Business Layer"]
@@ -48,7 +49,10 @@ flowchart TB
     DB[("PostgreSQL")]
     Client --> AuthAPI
     Client --> ProductAPI
-    Client --> OrderAPI
+    Client -->|Đọc đơn| OrderAPI
+    Client -->|Đặt hoặc hủy| Capacity
+    Capacity -->|Còn suất| OrderAPI
+    Capacity -->|Hết suất| Busy["503 ORDER_CAPACITY_EXCEEDED"]
     AuthAPI --> AuthService
     ProductAPI --> ProductService
     OrderAPI --> OrderService
@@ -69,6 +73,8 @@ flowchart TB
 - Business Layer: Xử lý logic nghiệp vụ như quản lý trạng thái Flash Sale, kiểm tra tồn kho, tính tổng tiền, lọc sản phẩm/đơn hàng và hoàn kho khi hủy đơn.
 
 - Persistence Layer: Chịu trách nhiệm quản lý và tương tác với cơ sở dữ liệu PostgreSQL.
+
+Khi đặt hoặc hủy đơn, API [kiểm tra suất xử lý](app/api/order_capacity.py) trước khi xác thực và truy cập DB. Bước xác thực trả kết nối về pool trước khi mở giao dịch ghi. Mỗi yêu cầu giữ tối đa một kết nối tại một thời điểm. API đóng session rồi trả suất trước khi gửi phản hồi, kể cả khi có lỗi. Thứ tự này dùng [`Depends(scope="function")` từ FastAPI 0.121.0](https://fastapi.tiangolo.com/advanced/advanced-dependencies/).
 
 Khi đặt hàng, [OrderService](app/services/order_service.py) dùng [Unit of Work](app/infrastructure/unit_of_work.py) để các repository dùng chung một session. Với khóa mới, hệ thống nhận khóa, trừ kho có điều kiện, tạo đơn và lưu phản hồi gốc trong cùng một giao dịch. Nếu bước ghi nào thất bại, PostgreSQL rollback toàn bộ. Khi hủy, chỉ giao dịch chuyển được đơn từ `PENDING` sang `CANCELLED` mới hoàn kho.
 
@@ -96,6 +102,7 @@ app/
 │   │   ├── auth.py             Đăng nhập, đăng xuất và thông tin cá nhân
 │   │   ├── products.py         API sản phẩm
 │   │   └── orders.py           API đơn hàng
+│   ├── order_capacity.py       Giới hạn đồng thời và xử lý lỗi DB tạm thời
 │   ├── schemas.py              Schema request/response
 │   └── dependencies.py         Cung cấp dependency, xác thực và phân quyền
 ├── services/                   Business Layer: xử lý nghiệp vụ
@@ -124,7 +131,7 @@ app/
 
 - Xem và thử API bằng Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs) sau khi khởi động hệ thống.
 
-- Các API nghiệp vụ dùng tiền tố `/api/v1`. Endpoint `/health` nằm ở đường dẫn gốc.
+- Các API nghiệp vụ dùng tiền tố `/api/v1`. Hai endpoint `/health` và `/ready` nằm ở đường dẫn gốc.
 
 - Xác thực: Gửi kèm header `Authorization: Bearer <access_token>` đối với các route yêu cầu xác thực.
 
@@ -147,6 +154,7 @@ app/
 |                | `GET`    | `/orders/{order_id}`                   | Customer     | Xem trạng thái hiện tại của đơn                               |
 |                | `POST`   | `/orders/{order_id}/cancel`            | Customer     | Hủy đơn, hoàn kho một lần                                     |
 | **Hệ thống**   | `GET`    | `/health`                              | Public       | Kiểm tra trạng thái hoạt động của Backend và kết nối Database |
+|                | `GET`    | `/ready`                               | Public       | Trả `200` khi truy vấn DB thành công, `503` khi DB chưa sẵn sàng |
 
 ### Đặt đơn và gửi lại yêu cầu
 
@@ -173,13 +181,37 @@ Khóa phân biệt chữ hoa và chữ thường, dài 1–128 ký tự. Các k�
 | Bỏ qua header | Mỗi lần gửi là một lần đặt hàng riêng, kể cả khi nội dung giống nhau. |
 | Khóa sai định dạng, UUID không hợp lệ hoặc số lượng không dương | `422`. |
 | Sản phẩm không mở bán, kho không đủ hoặc mua quá 20 món | `400`. Lượt đặt thất bại không giữ khóa. |
-| Thiếu hoặc sai token | `401`. |
+| Thiếu hoặc sai token khi còn suất xử lý | `401`. |
 
 ### Hủy đơn và tra cứu trạng thái
 
-`POST /api/v1/orders/{order_id}/cancel` không yêu cầu khóa. Chủ đơn nhận `200` với đơn `CANCELLED` ở lần hủy đầu và các lần hủy lại. Hủy đồng thời chỉ hoàn kho một lần. Nếu hoàn kho thất bại, trạng thái đơn và kho đều được khôi phục. Đơn ở trạng thái khác `PENDING` và `CANCELLED` trả `400`. Thiếu hoặc sai token trả `401`, người dùng khác nhận `403` và đơn không tồn tại trả `404`.
+`POST /api/v1/orders/{order_id}/cancel` không yêu cầu khóa. Chủ đơn nhận `200` với đơn `CANCELLED` ở lần hủy đầu và các lần hủy lại. Hủy đồng thời chỉ hoàn kho một lần. Nếu hoàn kho thất bại, trạng thái đơn và kho đều được khôi phục. Đơn ở trạng thái khác `PENDING` và `CANCELLED` trả `400`. Khi còn suất xử lý, thiếu hoặc sai token trả `401`, người dùng khác nhận `403` và đơn không tồn tại trả `404`.
 
 Sau khi hủy, gửi lại yêu cầu **tạo** đơn với khóa cũ vẫn trả phản hồi `201` ban đầu với trạng thái `PENDING`. Dùng `GET /api/v1/orders/{order_id}` để xem trạng thái hiện tại `CANCELLED`.
+
+### Thử lại khi đặt hoặc hủy đơn gặp lỗi 503
+
+Cả `POST /api/v1/orders` và `POST /api/v1/orders/{order_id}/cancel` có thể trả **HTTP `503` kèm header `Retry-After: 1`**. Client cần đợi ít nhất một giây trước khi thử lại.
+
+| Phản hồi JSON | Ý nghĩa |
+| --- | --- |
+| `{"detail":"ORDER_CAPACITY_EXCEEDED"}` | Đã hết suất xử lý. Yêu cầu bị từ chối trước xác thực, chưa truy cập DB và chưa ghi dữ liệu. |
+| `{"detail":"DB_TEMPORARILY_UNAVAILABLE"}` | Gặp lỗi DB tạm thời, chẳng hạn mất kết nối hoặc hết thời gian chờ pool, khóa hay câu lệnh. Nếu mất kết nối lúc commit, client có thể chưa biết giao dịch đã thành công hay chưa. |
+
+- **Đặt đơn** – Dùng lại cùng `Idempotency-Key`, tài khoản, sản phẩm và số lượng. Nếu đã commit, API trả đúng đơn cũ. Nếu đã rollback, API có thể xử lý lại. Với yêu cầu ban đầu thiếu khóa, hãy kiểm tra lịch sử đơn trước khi quyết định đặt lại để tránh mua trùng.
+- **Hủy đơn** – Gửi lại trên cùng `order_id`. Hủy lại thành công trả `200` và không hoàn kho thêm lần nữa.
+- **Lỗi `409` hoặc `422`** – Kiểm tra khóa và dữ liệu gửi lên. Gửi lặp nguyên yêu cầu sai sẽ gặp lại lỗi.
+
+### Kiểm tra trạng thái dịch vụ
+
+Hai endpoint công khai dưới đây dùng truy vấn `SELECT 1` và không chiếm suất đặt hoặc hủy đơn. PostgreSQL cần hoạt động khi khởi động API để chạy migration.
+
+| Đường dẫn | Truy vấn thành công | Không truy vấn được DB |
+| --- | --- | --- |
+| `GET /ready` | `200` · `{"status":"ready"}` | `503` · `{"status":"not_ready"}` |
+| `GET /health` | `200` · `{"status":"healthy","database":"connected"}` | `200` · `{"status":"healthy","database":"disconnected"}` |
+
+Dùng `/ready` để theo dõi kết nối và `/health` cho client Pha 1. Sau khi DB hoạt động trở lại, kiểm tra thêm một lượt mua thành công vì `/ready` chỉ xác nhận truy vấn tại thời điểm kiểm tra.
 
 ## 4. Hướng dẫn chạy dự án
 
@@ -233,11 +265,35 @@ pip install -r requirements.txt
 python -m scripts.seed
 ```
 
-4. Khởi chạy server:
+4. Khởi chạy API với một worker để so sánh các lần đo.
 
 ```bash
-uvicorn app.main:app --reload
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
+
+5. Kiểm tra kết nối ở terminal thứ hai.
+
+```bash
+curl -i http://127.0.0.1:8000/ready
+```
+
+### Cấu hình giới hạn tải và PostgreSQL
+
+Đặt các biến sau trong `.env` hoặc môi trường chạy ứng dụng, rồi khởi động lại API. [Cấu hình Python](app/core/config.py), [.env.example](.env.example) và [Docker Compose](docker-compose.yml) dùng chung các mặc định sau.
+
+| Biến | Mặc định | Tác dụng |
+| --- | ---: | --- |
+| `ORDER_MAX_CONCURRENCY` | 16 | Số yêu cầu đặt và hủy đơn tối đa được xử lý cùng lúc trên mỗi worker. |
+| `DB_POOL_SIZE` | 10 | Số kết nối tối đa giữ lại trong pool mỗi worker. |
+| `DB_MAX_OVERFLOW` | 20 | Số kết nối bổ sung tối đa khi pool bận. |
+| `DB_POOL_TIMEOUT_SECONDS` | 1 | Số giây chờ lấy kết nối khi đã dùng hết pool và phần bổ sung. |
+| `DB_CONNECT_TIMEOUT_SECONDS` | 2 | Thời gian chờ mở kết nối PostgreSQL, tính bằng giây, tối thiểu 2. |
+| `DB_LOCK_TIMEOUT_MS` | 1000 | Giới hạn chờ lấy mỗi khóa PostgreSQL, tính bằng mili giây. |
+| `DB_STATEMENT_TIMEOUT_MS` | 3000 | Giới hạn thời gian chạy mỗi câu lệnh PostgreSQL, tính bằng mili giây. |
+
+Với một worker, tối đa 16 thao tác đặt hoặc hủy cùng lúc dùng chung pool tối đa 30 kết nối với các API khác. Giới hạn 16 áp dụng riêng cho từng worker. Các thời gian chờ ở bảng trên áp dụng cho từng bước xử lý.
+
+Trong log Uvicorn, `order_capacity_exceeded` đếm lượt hết suất và `db_pool_timeout` đếm lượt hết thời gian chờ pool trên từng worker. Thêm `--log-level debug` để xem `db_connection` với `wait_ms` (thời gian lấy kết nối, gồm mở hoặc kiểm tra kết nối) và `hold_ms` (thời gian giữ kết nối đến khi trả về pool).
 
 ### Kiểm thử QA-03
 
@@ -247,10 +303,21 @@ Dùng PostgreSQL thử nghiệm với tài khoản có quyền tạo schema. Đ�
 python -m pip install -r requirements-dev.txt
 python -m pytest -q tests/integration/test_order_idempotency.py
 python -m pytest -q
-python -m scripts.export_openapi
 ```
 
 Ca gửi lặp dùng 20 yêu cầu, tối đa 8 client, kho đầu 10 và mỗi đơn mua 2 món. Kết quả mong đợi là 20 phản hồi `201` giống nhau, 1 đơn, 1 bản ghi khóa và kho còn 8. Bộ kiểm thử còn đối chiếu dữ liệu sau khi bỏ qua phản hồi, thay đổi nội dung, dùng cùng khóa ở hai tài khoản, gây lỗi ghi và hủy đồng thời.
+
+### Kiểm thử lỗi 503 và đối chiếu OpenAPI
+
+Sau khi cài các thư viện kiểm thử và thiết lập `TEST_DATABASE_URL` như trên, chạy các lệnh sau từ thư mục gốc.
+
+```bash
+python -m scripts.export_openapi
+python -m pytest -q tests/api
+python -m pytest -q tests/integration/test_order_idempotency.py -k "lock_timeout or releases_auth"
+```
+
+Các test API kiểm tra hai mã lỗi, `Retry-After`, việc trả suất sau lỗi, `/ready`, `/health` và đối chiếu [openapi.json](openapi.json) với `GET /api/v1/openapi.json`. Các test PostgreSQL kiểm tra thời điểm trả kết nối xác thực và gửi lại sau khi hết thời gian chờ khóa. Xem [QA-06 và QA-07](PHA2_SPEC.md#4-kịch-bản-chất-lượng-và-nghiệm-thu) để kiểm tra tải đồng thời và khôi phục DB trên môi trường thử nghiệm riêng.
 
 ## 5. Kết quả kiểm thử Pha 1 trên Kaggle
 
@@ -322,6 +389,6 @@ Khi số lượng request đặt hàng đồng thời tăng cao, hệ thống ph
 | :--- | :--- | :--- |
 | Tính nhất quán dữ liệu khi xử lý đồng thời | Pha 1 commit riêng bước giữ kho và ghi đơn. Khi ghi đơn lỗi, tồn kho có thể bị giảm dù không có đơn. | Đặt đơn và trừ kho trong cùng giao dịch. Đối soát tổng số lượng đã bán cộng tồn kho còn lại với tồn kho ban đầu trong kịch bản chỉ đặt hàng. |
 | Độ tin cậy khi gửi lại yêu cầu | Khi mạng chậm hoặc client timeout, khách có thể gửi lại yêu cầu dù lần trước vẫn đang được xử lý. Hai kịch bản hiện tại chưa đánh giá khả năng duy trì một kết quả giao dịch thống nhất trong tình huống này. | Dùng mã định danh yêu cầu để nhận biết các lần gửi lại của cùng một thao tác và trả về cùng kết quả. Kiểm thử gửi lặp khi đặt/hủy đơn và khi timeout, bảo đảm mỗi thao tác chỉ làm thay đổi đơn hàng, tồn kho một lần. |
-| Khả năng mở rộng | Notebook hiện chỉ kiểm thử backend với 1 worker, nên chưa đánh giá được hiệu quả khi chạy nhiều tiến trình hoặc nhiều máy chủ. Mọi yêu cầu trong mỗi lượt đều mua cùng một sản phẩm, vì vậy mở rộng backend vẫn phải giải quyết việc cùng cập nhật một dòng tồn kho. | Thử tăng số worker, sau đó đánh giá chạy nhiều máy chủ và phân phối yêu cầu giữa chúng. Điều chỉnh tổng số kết nối phù hợp với khả năng database. So sánh riêng từng cấu hình để xác định có phục vụ thêm người mua hay không, đồng thời kiểm tra kho vẫn chính xác. |
+| Khả năng chịu tải | Nhiều yêu cầu mua cùng một sản phẩm gây nghẽn khi tải cao. | Dùng một worker để đối chiếu các phiên bản. Giới hạn số thao tác ghi đồng thời, trả kết nối sớm và đo cả số đơn hoàn tất, tỷ lệ `503`, timeout và khả năng đọc sản phẩm. |
 | Bảo mật khi vận hành | Phase 1 sử dụng cấu hình và tài khoản thử nghiệm; các kịch bản hiện tại tập trung vào đặt hàng, chưa đánh giá mức bảo vệ trước việc dò mật khẩu hoặc gửi yêu cầu liên tục. Cần bổ sung đánh giá bảo mật trước khi vận hành thực tế. | Quản lý khóa ký token và mật khẩu database bằng cấu hình riêng cho từng môi trường; giới hạn tần suất đăng nhập và yêu cầu theo chính sách. Kiểm thử khả năng ngăn chặn lạm dụng, đồng thời bảo đảm người dùng hợp lệ vẫn sử dụng được hệ thống. |
 | Khả năng phục hồi khi có sự cố | Các ca tải cao ghi nhận nhiều timeout; khả năng trở lại hoạt động ổn định sau quá tải, mất kết nối database hoặc khởi động lại chưa được hai kịch bản hiện tại đánh giá. | Bổ sung theo dõi trạng thái sẵn sàng, thời gian chờ có giới hạn và cách tra cứu kết quả sau timeout. Thử ngắt kết nối, khởi động lại và giảm tải để đo thời gian phục hồi, đối soát dữ liệu. Chuẩn bị sao lưu và thử khôi phục để đánh giá khả năng bảo toàn dữ liệu khi có sự cố. |

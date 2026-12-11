@@ -21,6 +21,14 @@ class HealthResponse(BaseModel):
     database: Literal["connected", "disconnected"]
 
 
+class ReadyResponse(BaseModel):
+    status: Literal["ready"]
+
+
+class NotReadyResponse(BaseModel):
+    status: Literal["not_ready"]
+
+
 # Schemas cho xac thuc va nguoi dung
 class LoginRequest(BaseModel):
     username: str
@@ -181,6 +189,10 @@ class OrderCreateRequest(BaseModel):
 
 class IdempotencyConflictResponse(BaseModel):
     detail: Literal["IDEMPOTENCY_KEY_REUSED"]
+
+
+class OrderUnavailableResponse(BaseModel):
+    detail: Literal["ORDER_CAPACITY_EXCEEDED", "DB_TEMPORARILY_UNAVAILABLE"]
 
 
 class OrderResponse(BaseModel):
