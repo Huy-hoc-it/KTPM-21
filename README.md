@@ -1,6 +1,6 @@
 # Hệ thống đặt hàng Flash Sale
 
-Pha 2 bổ sung giao dịch đặt và hủy đơn, chống tạo đơn trùng khi gửi lại, giới hạn số yêu cầu ghi đồng thời và kiểm tra kết nối PostgreSQL. Xem [cách đặt đơn](#đặt-đơn-và-gửi-lại-yêu-cầu), [cách xử lý lỗi 503](#thử-lại-khi-đặt-hoặc-hủy-đơn-gặp-lỗi-503), [cấu hình chạy](#cấu-hình-giới-hạn-tải-và-postgresql) và [đặc tả Pha 2](PHA2_SPEC.md). Các số liệu Kaggle ở mục 5 thuộc Pha 1.
+Pha 2 bổ sung giao dịch đặt và hủy đơn, chống tạo đơn trùng khi gửi lại, giới hạn số yêu cầu ghi đồng thời và kiểm tra kết nối PostgreSQL. Xem [cách đặt đơn](#đặt-đơn-và-gửi-lại-yêu-cầu), [demo gửi lại](#demo-qa-03-khi-mất-phản-hồi), [cách xử lý lỗi 503](#thử-lại-khi-đặt-hoặc-hủy-đơn-gặp-lỗi-503), [cấu hình chạy](#cấu-hình-giới-hạn-tải-và-postgresql) và [đặc tả Pha 2](PHA2_SPEC.md). Các số liệu Kaggle ở mục 5 thuộc Pha 1.
 
 ## 1. Mô tả bài toán và nghiệp vụ cơ bản
 
@@ -306,6 +306,41 @@ python -m pytest -q
 ```
 
 Ca gửi lặp dùng 20 yêu cầu, tối đa 8 client, kho đầu 10 và mỗi đơn mua 2 món. Kết quả mong đợi là 20 phản hồi `201` giống nhau, 1 đơn, 1 bản ghi khóa và kho còn 8. Bộ kiểm thử còn đối chiếu dữ liệu sau khi bỏ qua phản hồi, thay đổi nội dung, dùng cùng khóa ở hai tài khoản, gây lỗi ghi và hủy đồng thời.
+
+### Demo QA-03 khi mất phản hồi
+
+[Kịch bản demo](scripts/demo_qa03.py) chạy Uvicorn trên một cổng trống của máy, tạo schema PostgreSQL riêng và chạy migration. Sau khi đặt 2 món, client đóng phản hồi đầu trước khi đọc nội dung. Demo đọc DB để xác nhận giao dịch đã commit. Khách chỉ cần giữ khóa `qa03:cart-1` và thông tin đã gửi để lấy lại đơn.
+
+**Dùng PostgreSQL tạm** nếu máy chưa chạy DB. Từ thư mục gốc, cài các thư viện một lần rồi chạy demo.
+
+```bash
+python -m pip install -r requirements-dev.txt pgserver==0.1.4
+python -m scripts.demo_qa03 --temp-db --report reports/phase2/qa03-local.json
+```
+
+**Dùng PostgreSQL có sẵn** nếu đã cài `requirements-dev.txt` và đặt `TEST_DATABASE_URL` như phần kiểm thử. Bỏ `--temp-db` để chạy mà không cần cài `pgserver`.
+
+```bash
+python -m scripts.demo_qa03 --report reports/phase2/qa03-local.json
+```
+
+| Bước trình bày | Điều cần kiểm tra | Tồn kho |
+| --- | --- | ---: |
+| Bỏ qua nội dung phản hồi đầu | PostgreSQL có 1 đơn `PENDING` và 1 bản ghi khóa. | 8 |
+| Gửi lại 20 lượt qua tối đa 8 client | Cả 20 lượt nhận `201`, cùng mã đơn và toàn bộ nội dung đã lưu. | 8 |
+| Giữ khóa nhưng đổi số lượng, sau đó thử khóa sai | Lần lượt nhận `409 IDEMPOTENCY_KEY_REUSED` và `422`. | 8 |
+| Hủy đồng thời hai lần rồi hủy lại | Cả ba lượt trả `200`, kho chỉ được hoàn một lần. | 10 |
+| Gửi lại yêu cầu tạo đơn rồi tra cứu mã đơn | `POST` trả phản hồi gốc `201 PENDING`. `GET` trả trạng thái hiện tại `200 CANCELLED`. | 10 |
+
+Trong file JSON, so sánh `after_loss`, `after_retry` và `after_cancel`. Mỗi mốc phải có một đơn, một khóa và `stock_error = 0`. Demo không điều chỉnh kho thủ công nên `stock + active_quantity = 10` ở cả ba mốc. Khi kết thúc, chương trình dừng API và dọn schema thử nghiệm. Có thể bỏ `--report` để chỉ xem trên terminal.
+
+Để thử trường hợp nhiều yêu cầu cùng tranh **khóa mới** ngay từ đầu, hai tài khoản dùng cùng khóa và gửi lại sau rollback, chạy bộ test tích hợp với `TEST_DATABASE_URL`.
+
+```bash
+python -m pytest -q tests/integration/test_order_idempotency.py -k "concurrent_retries or two_users or failed_write"
+```
+
+Khóa chỉ bảo vệ các lần gửi lại cùng thao tác của cùng tài khoản. Mỗi đơn có khóa cần thêm một bản ghi và lưu nội dung phản hồi gốc. Trong thời gian đánh giá, hệ thống giữ các bản ghi này để có thể phát lại kết quả sau khi trạng thái đơn thay đổi.
 
 ### Kiểm thử lỗi 503 và đối chiếu OpenAPI
 
