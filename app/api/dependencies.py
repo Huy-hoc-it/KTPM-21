@@ -8,12 +8,13 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.domain.exceptions import NotFoundException
 from app.domain.models import User
-from app.domain.repositories import UserRepository, ProductRepository
+from app.domain.repositories import UserRepository
 from app.infrastructure.repositories import (
+    SqlAlchemyOrderRepository,
     SqlAlchemyUserRepository,
     SqlAlchemyProductRepository,
 )
-from app.infrastructure.unit_of_work import SqlAlchemyOrderUnitOfWork
+from app.infrastructure.unit_of_work import unit_of_work
 from app.services.auth_service import AuthService
 from app.services.product_service import ProductService
 from app.services.order_service import OrderService
@@ -27,20 +28,16 @@ def get_user_repository(db: DatabaseSession) -> UserRepository:
     return SqlAlchemyUserRepository(db)
 
 
-def get_product_repository(db: DatabaseSession) -> ProductRepository:
-    return SqlAlchemyProductRepository(db)
-
-
 def get_auth_service(user_repo: UserRepository = Depends(get_user_repository)) -> AuthService:
     return AuthService(user_repo)
 
 
-def get_product_service(product_repo: ProductRepository = Depends(get_product_repository)) -> ProductService:
-    return ProductService(product_repo)
+def get_product_service(db: DatabaseSession) -> ProductService:
+    return ProductService(SqlAlchemyProductRepository(db), lambda: unit_of_work(db))
 
 
 def get_order_service(db: DatabaseSession) -> OrderService:
-    return OrderService(SqlAlchemyOrderUnitOfWork(db))
+    return OrderService(SqlAlchemyOrderRepository(db), lambda: unit_of_work(db))
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -53,7 +50,7 @@ def _unauthorized(detail: str) -> HTTPException:
 
 def get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security_scheme),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> User:
     """Xac thuc token va gan nguoi dung vao request.state.user.

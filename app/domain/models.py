@@ -3,6 +3,8 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
+from app.core.datetime_utils import utc_now
+
 
 @dataclass
 class User:
@@ -28,7 +30,7 @@ class Product:
     created_at: datetime
 
     def sale_state(self, at: datetime | None = None) -> str:
-        current_time = at or datetime.utcnow()
+        current_time = at or utc_now()
         if self.status != "ACTIVE":
             return "INACTIVE"
         if self.start_time and current_time < self.start_time:

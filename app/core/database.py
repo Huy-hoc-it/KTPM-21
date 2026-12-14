@@ -24,19 +24,23 @@ class TimedQueuePool(QueuePool):
             connection = super().connect()
         except PoolTimeout:
             logger.warning(
-                "db_pool_timeout count=%d wait_ms=%.2f", next(_pool_timeouts), (perf_counter() - start) * 1000
+                "event=db_pool_timeout duration_ms=%.2f count=%d",
+                (perf_counter() - start) * 1000,
+                next(_pool_timeouts),
             )
             raise
-        acquired = perf_counter()
-        connection.info["checkout"] = (acquired, (acquired - start) * 1000)
+        logger.debug("event=db_checkout duration_ms=%.2f", (perf_counter() - start) * 1000)
         return connection
 
 
+def _record_checkout(_connection, record, _proxy):
+    record.record_info["checked_out_at"] = perf_counter()
+
+
 def _log_checkin(_connection, record):
-    timing = record.info.pop("checkout", None)
-    if timing is not None:
-        acquired, wait_ms = timing
-        logger.debug("db_connection wait_ms=%.2f hold_ms=%.2f", wait_ms, (perf_counter() - acquired) * 1000)
+    acquired = record.record_info.pop("checked_out_at", None)
+    if acquired is not None:
+        logger.debug("event=db_checkin held_ms=%.2f", (perf_counter() - acquired) * 1000)
 
 
 def create_db_engine(config: Settings) -> Engine:
@@ -55,6 +59,7 @@ def create_db_engine(config: Settings) -> Engine:
         pool_timeout=config.DB_POOL_TIMEOUT_SECONDS,
         connect_args={"connect_timeout": config.DB_CONNECT_TIMEOUT_SECONDS, "options": options},
     )
+    event.listen(db_engine, "checkout", _record_checkout)
     event.listen(db_engine, "checkin", _log_checkin)
     return db_engine
 

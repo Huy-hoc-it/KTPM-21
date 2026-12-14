@@ -1,13 +1,15 @@
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 
-from app.domain.exceptions import OutOfStockException, ValidationException
+from app.core.datetime_utils import utc_now
+from app.domain.exceptions import ForbiddenException, NotFoundException, OutOfStockException, ValidationException
 from app.domain.models import Product
+from app.domain.unit_of_work import UnitOfWork
 from app.services.order_service import OrderService
 
 
@@ -19,14 +21,13 @@ class FakeProductRepository:
     def get_by_id(self, product_id):
         return self.product if self.product.id == product_id else None
 
-    def update_stock(self, product_id, new_stock):
-        if self.product.id != product_id:
-            return None
-        self.product.stock = new_stock
-        return self.product
-
     def reserve_stock(self, product_id, quantity):
-        if not self.reservation_succeeds or self.product.id != product_id or self.product.stock < quantity:
+        if (
+            not self.reservation_succeeds
+            or self.product.id != product_id
+            or self.product.sale_state() != "AVAILABLE"
+            or self.product.stock < quantity
+        ):
             return None
         self.product.stock -= quantity
         return self.product
@@ -58,17 +59,11 @@ class FakeOrderRepository:
             orders = [order for order in orders if order.status == status]
         return orders[offset:] if limit is None else orders[offset : offset + limit]
 
-    def update_status(self, order_id, status):
+    def cancel_pending(self, order_id, user_id):
         order = self.get_by_id(order_id)
-        if order:
-            order.status = status
-        return order
-
-    def transition_status(self, order_id, expected_status, new_status):
-        order = self.get_by_id(order_id)
-        if not order or order.status != expected_status:
+        if not order or order.user_id != user_id or order.status != "PENDING":
             return None
-        order.status = new_status
+        order.status = "CANCELLED"
         return order
 
 
@@ -83,32 +78,28 @@ def make_product(**overrides):
         "start_time": None,
         "end_time": None,
         "status": "ACTIVE",
-        "created_at": datetime.utcnow(),
+        "created_at": utc_now(),
     }
     values.update(overrides)
     return Product(**values)
 
 
-class FakeOrderUnitOfWork:
-    def __init__(self, orders, products):
-        self.orders = orders
-        self.products = products
+def make_service(product, order_repository=None, reservation_succeeds=True):
+    order_repository = order_repository or FakeOrderRepository()
+    product_repository = FakeProductRepository(product, reservation_succeeds)
 
     @contextmanager
-    def transaction(self):
-        stock = self.products.product.stock
-        orders = deepcopy(self.orders.orders)
+    def unit_of_work():
+        stock = product.stock
+        orders = deepcopy(order_repository.orders)
         try:
-            yield
+            yield UnitOfWork(order_repository, product_repository, idempotency_repo=None)
         except Exception:
-            self.products.product.stock = stock
-            self.orders.orders = orders
+            product.stock = stock
+            order_repository.orders = orders
             raise
 
-
-def make_service(product, *, orders=None, reservation_succeeds=True):
-    products = FakeProductRepository(product, reservation_succeeds=reservation_succeeds)
-    return OrderService(FakeOrderUnitOfWork(orders or FakeOrderRepository(), products))
+    return OrderService(order_repository, unit_of_work)
 
 
 def test_create_order_calculates_total_and_reduces_stock():
@@ -147,7 +138,7 @@ def test_create_order_enforces_quantity_limit():
     ],
 )
 def test_create_order_requires_open_sale_window(start_delta, end_delta, message):
-    now = datetime.utcnow()
+    now = utc_now()
     product = make_product(start_time=now + start_delta, end_time=now + end_delta)
     service = make_service(product)
 
@@ -172,10 +163,10 @@ def test_create_order_rejects_when_atomic_reservation_loses_race():
     assert product.stock == 2
 
 
-def test_create_order_rolls_back_reserved_stock_when_order_write_fails():
+def test_create_order_rolls_back_stock_when_order_write_fails():
     product = make_product(stock=5)
     order_repository = FakeOrderRepository(create_error=RuntimeError("database unavailable"))
-    service = make_service(product, orders=order_repository)
+    service = make_service(product, order_repository)
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         service.create_order(uuid4(), product.id, 2)
@@ -208,25 +199,55 @@ def test_cancel_order_rejects_non_pending_status(status):
         service.cancel_order(order.id, user_id)
 
 
-@pytest.mark.parametrize("new_state", ["CONFIRMED", "CANCELLED"])
+@pytest.mark.parametrize("new_state", ["CONFIRMED", "COMPLETED", "CANCELLED"])
 def test_cancel_order_detects_competing_status_transition(new_state):
     product = make_product(stock=10)
-    order_repository = FakeOrderRepository()
-    service = make_service(product, orders=order_repository)
+    service = make_service(product)
     user_id = uuid4()
     order = service.create_order(user_id, product.id, 2)
 
-    original_transition = order_repository.transition_status
+    def lose_race(order_id, user_id):
+        order.status = new_state
 
-    def lose_race(order_id, expected_status, new_status):
-        original_transition(order_id, expected_status, new_state)
-
-    order_repository.transition_status = lose_race
+    service.order_repo.cancel_pending = lose_race
     if new_state == "CANCELLED":
         assert service.cancel_order(order.id, user_id).status == "CANCELLED"
     else:
-        with pytest.raises(ValidationException, match="yeu cau khac"):
+        with pytest.raises(ValidationException, match="dang cho xu ly"):
             service.cancel_order(order.id, user_id)
+    assert product.stock == 8
+
+
+def test_cancel_order_requires_owner_even_after_cancellation():
+    product = make_product(stock=10)
+    service = make_service(product)
+    owner = uuid4()
+    order = service.create_order(owner, product.id, 2)
+    with pytest.raises(ForbiddenException):
+        service.cancel_order(order.id, uuid4())
+    assert product.stock == 8
+    service.cancel_order(order.id, owner)
+    with pytest.raises(ForbiddenException):
+        service.cancel_order(order.id, uuid4())
+    assert product.stock == 10
+
+
+def test_cancel_order_rejects_unknown_id():
+    service = make_service(make_product())
+    with pytest.raises(NotFoundException):
+        service.cancel_order(uuid4(), uuid4())
+
+
+def test_cancel_order_rolls_back_status_when_stock_cannot_be_restored(monkeypatch):
+    product = make_product(stock=10)
+    service = make_service(product)
+    owner = uuid4()
+    order = service.create_order(owner, product.id, 2)
+    monkeypatch.setattr(FakeProductRepository, "release_stock", lambda *args: None)
+
+    with pytest.raises(ValidationException, match="hoan lai"):
+        service.cancel_order(order.id, owner)
+    assert service.get_order_detail(order.id, owner).status == "PENDING"
     assert product.stock == 8
 
 

@@ -1,14 +1,15 @@
+from collections.abc import Callable
 from contextlib import AbstractContextManager
-from typing import Protocol
+from dataclasses import dataclass
 
 from app.domain.repositories import OrderIdempotencyRepository, OrderRepository, ProductRepository
 
 
-class OrderUnitOfWork(Protocol):
-    orders: OrderRepository
-    products: ProductRepository
-    idempotency: OrderIdempotencyRepository
+@dataclass
+class UnitOfWork:
+    order_repo: OrderRepository
+    product_repo: ProductRepository
+    idempotency_repo: OrderIdempotencyRepository
 
-    def transaction(self) -> AbstractContextManager[object]:
-        """Commit all order writes together on success, or roll them all back."""
-        ...
+
+UnitOfWorkFactory = Callable[[], AbstractContextManager[UnitOfWork]]

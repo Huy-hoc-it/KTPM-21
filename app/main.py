@@ -1,4 +1,6 @@
+import logging
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -7,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import migrate_database
+from app.api.availability import handle_database_error
 from app.api.dependencies import DatabaseSession
 from app.api.schemas import HealthResponse, NotReadyResponse, ReadyResponse
 from app.api.v1.router import api_router
@@ -30,13 +33,17 @@ app = FastAPI(
 
 # Gan router v1
 app.include_router(api_router, prefix=settings.API_V1_STR)
+app.add_exception_handler(SQLAlchemyError, handle_database_error)
+
+logger = logging.getLogger("uvicorn.error.availability")
 
 
 def database_available(db: Session) -> bool:
     try:
         with db.begin():
             return db.scalar(text("SELECT 1")) == 1
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        logger.warning("event=db_probe_failed error=%s", type(exc).__name__)
         return False
 
 

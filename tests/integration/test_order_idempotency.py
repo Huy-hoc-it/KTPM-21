@@ -15,11 +15,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.api import order_capacity
-from app.api.v1.orders import router
+from app.api.availability import handle_database_error
+from app.api.v1.router import api_router
 from app.core.config import Settings
 from app.core.database import create_db_engine, get_db
 from app.core.security import create_access_token
@@ -224,7 +226,8 @@ def client(database, order):
             yield session
 
     app = FastAPI()
-    app.include_router(router, prefix="/api/v1")
+    app.include_router(api_router, prefix="/api/v1")
+    app.add_exception_handler(SQLAlchemyError, handle_database_error)
     app.dependency_overrides[get_db] = test_session
     token = create_access_token({"sub": str(order.user_id)})
     with TestClient(

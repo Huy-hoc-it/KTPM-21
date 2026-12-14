@@ -1,5 +1,9 @@
-from sqlalchemy.orm import Session, SessionTransaction
+from collections.abc import Iterator
+from contextlib import contextmanager
 
+from sqlalchemy.orm import Session
+
+from app.domain.unit_of_work import UnitOfWork
 from app.infrastructure.repositories import (
     SqlAlchemyOrderIdempotencyRepository,
     SqlAlchemyOrderRepository,
@@ -7,12 +11,12 @@ from app.infrastructure.repositories import (
 )
 
 
-class SqlAlchemyOrderUnitOfWork:
-    def __init__(self, db: Session):
-        self.db = db
-        self.orders = SqlAlchemyOrderRepository(db)
-        self.products = SqlAlchemyProductRepository(db)
-        self.idempotency = SqlAlchemyOrderIdempotencyRepository(db)
-
-    def transaction(self) -> SessionTransaction:
-        return self.db.begin()
+@contextmanager
+def unit_of_work(db: Session) -> Iterator[UnitOfWork]:
+    """Commit the order, stock change and replay record together, or roll them all back."""
+    with db.begin():
+        yield UnitOfWork(
+            order_repo=SqlAlchemyOrderRepository(db),
+            product_repo=SqlAlchemyProductRepository(db),
+            idempotency_repo=SqlAlchemyOrderIdempotencyRepository(db),
+        )

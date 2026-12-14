@@ -78,6 +78,8 @@ Khi đặt hoặc hủy đơn, API [kiểm tra suất xử lý](app/api/order_ca
 
 Khi đặt hàng, [OrderService](app/services/order_service.py) dùng [Unit of Work](app/infrastructure/unit_of_work.py) để các repository dùng chung một session. Với khóa mới, hệ thống nhận khóa, trừ kho có điều kiện, tạo đơn và lưu phản hồi gốc trong cùng một giao dịch. Nếu bước ghi nào thất bại, PostgreSQL rollback toàn bộ. Khi hủy, chỉ giao dịch chuyển được đơn từ `PENDING` sang `CANCELLED` mới hoàn kho.
 
+Khi admin điều chỉnh kho, PostgreSQL cộng trực tiếp lượng thay đổi vào số tồn hiện tại và kiểm tra giới hạn từ 0 đến 1.000.000 món. Khi sửa thông tin sản phẩm, `PATCH` chỉ ghi các trường được gửi lên. Xem [các ca đối soát đặt hàng và kho](docs/kiem-thu-don-hang-va-kho.md).
+
 Bảng `order_idempotency` dùng khóa chính `(user_id, idempotency_key)`. Hai yêu cầu cùng khóa của một người dùng được phân xử bằng ràng buộc này. Nếu giao dịch đầu commit, lượt sau đối chiếu SHA-256 của chuỗi UTF-8 `<product_id>:<quantity>` sau validation, với UUID chuẩn chữ thường và số lượng nguyên thập phân. Nếu khớp, hệ thống trả lại phản hồi gốc đã lưu trong JSONB trước khi kiểm tra kho hoặc thời gian bán hiện tại. Nếu giao dịch đầu rollback, lượt sau có thể nhận khóa và thử đặt đơn theo tình trạng kho mới nhất.
 
 ### 2.2. Tổ chức mã nguồn
@@ -102,7 +104,8 @@ app/
 │   │   ├── auth.py             Đăng nhập, đăng xuất và thông tin cá nhân
 │   │   ├── products.py         API sản phẩm
 │   │   └── orders.py           API đơn hàng
-│   ├── order_capacity.py       Giới hạn đồng thời và xử lý lỗi DB tạm thời
+│   ├── order_capacity.py       Giới hạn đồng thời khi đặt và hủy đơn
+│   ├── availability.py         Xử lý lỗi DB tạm thời trên các API
 │   ├── schemas.py              Schema request/response
 │   └── dependencies.py         Cung cấp dependency, xác thực và phân quyền
 ├── services/                   Business Layer: xử lý nghiệp vụ
@@ -121,6 +124,7 @@ app/
 ├── core/                       Các thành phần hỗ trợ
 │   ├── config.py               Cấu hình ứng dụng
 │   ├── database.py             Kết nối và session CSDL
+│   ├── datetime_utils.py       Chuẩn hóa thời gian về UTC
 │   └── security.py             Mật khẩu và JWT
 └── main.py                     Khởi tạo ứng dụng và đăng ký router
 ```
@@ -283,7 +287,7 @@ curl -i http://127.0.0.1:8000/ready
 
 | Biến | Mặc định | Tác dụng |
 | --- | ---: | --- |
-| `ORDER_MAX_CONCURRENCY` | 16 | Số yêu cầu đặt và hủy đơn tối đa được xử lý cùng lúc trên mỗi worker. |
+| `ORDER_MAX_IN_FLIGHT` | 16 | Số yêu cầu đặt và hủy đơn tối đa được xử lý cùng lúc trên mỗi worker. |
 | `DB_POOL_SIZE` | 10 | Số kết nối tối đa giữ lại trong pool mỗi worker. |
 | `DB_MAX_OVERFLOW` | 20 | Số kết nối bổ sung tối đa khi pool bận. |
 | `DB_POOL_TIMEOUT_SECONDS` | 1 | Số giây chờ lấy kết nối khi đã dùng hết pool và phần bổ sung. |
@@ -293,11 +297,24 @@ curl -i http://127.0.0.1:8000/ready
 
 Với một worker, tối đa 16 thao tác đặt hoặc hủy cùng lúc dùng chung pool tối đa 30 kết nối với các API khác. Giới hạn 16 áp dụng riêng cho từng worker. Các thời gian chờ ở bảng trên áp dụng cho từng bước xử lý.
 
-Trong log Uvicorn, `order_capacity_exceeded` đếm lượt hết suất và `db_pool_timeout` đếm lượt hết thời gian chờ pool trên từng worker. Thêm `--log-level debug` để xem `db_connection` với `wait_ms` (thời gian lấy kết nối, gồm mở hoặc kiểm tra kết nối) và `hold_ms` (thời gian giữ kết nối đến khi trả về pool).
+Tên biến dùng chung theo [đặc tả FR-05](PHA2_FR05_SPEC.md) là `ORDER_MAX_IN_FLIGHT`. Nếu chưa đặt biến này, ứng dụng và Docker Compose vẫn nhận tên cũ `ORDER_MAX_CONCURRENCY`.
+
+Trong log Uvicorn, đếm `event=order_capacity_exceeded` để biết số lượt hết suất, `event=db_pool_timeout` để biết số lần chờ pool quá hạn và `event=db_request_unavailable` để theo dõi lỗi DB tạm thời. Thêm `--log-level debug` để xem thời gian lấy kết nối (`event=db_checkout duration_ms`, gồm cả mở hoặc kiểm tra kết nối) và thời gian giữ kết nối (`event=db_checkin held_ms`).
+
+### Kiểm thử đặt hàng, kho và FR-05 bằng Docker
+
+Hai bộ test sau tự tạo PostgreSQL 16 riêng bằng Docker, chạy Uvicorn trên localhost và dọn container sau khi kiểm tra. Trên PowerShell, bật Docker rồi chạy từ thư mục gốc.
+
+```powershell
+python -m pip install -r requirements-dev.txt
+$env:KTPM_TEST_POSTGRES = "1"
+$testTemp = Join-Path $env:TEMP ("ktpm-fr05-" + [guid]::NewGuid().ToString("N"))
+python -m pytest -q --basetemp $testTemp tests/integration/test_order_stock.py tests/integration/test_fr05.py
+```
 
 ### Kiểm thử QA-03
 
-Dùng PostgreSQL thử nghiệm với tài khoản có quyền tạo schema. Đặt `TEST_DATABASE_URL` trong môi trường chạy pytest. Mỗi ca tích hợp tạo một schema riêng và dọn schema sau khi chạy. Nếu thiếu biến này, pytest bỏ qua các ca tích hợp.
+Dùng PostgreSQL thử nghiệm với tài khoản có quyền tạo schema. Đặt `TEST_DATABASE_URL` trong môi trường chạy pytest. Mỗi ca QA-03 tạo một schema riêng và dọn schema sau khi chạy. Nếu thiếu biến này, pytest bỏ qua các ca tích hợp QA-03. Đặt cả `TEST_DATABASE_URL` và `KTPM_TEST_POSTGRES=1` để chạy đủ các bộ test khi Docker đang hoạt động.
 
 ```bash
 python -m pip install -r requirements-dev.txt

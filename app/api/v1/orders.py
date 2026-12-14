@@ -27,7 +27,7 @@ from app.services.order_service import OrderService
 router = APIRouter(
     prefix="/orders",
     tags=["Orders"],
-    dependencies=[Depends(order_write_guard, scope="function"), Depends(get_current_user)],
+    dependencies=[Depends(get_current_user)],
     responses={401: AUTH_REQUIRED},
 )
 
@@ -64,7 +64,16 @@ ORDER_UNAVAILABLE = {
 }
 
 
-@router.post(
+# The guard must be entered first so the DB dependency exits before the slot is returned.
+write_router = APIRouter(
+    prefix="/orders",
+    tags=["Orders"],
+    dependencies=[Depends(order_write_guard, scope="function"), Depends(get_current_user)],
+    responses={401: AUTH_REQUIRED, 503: ORDER_UNAVAILABLE},
+)
+
+
+@write_router.post(
     "",
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
@@ -77,7 +86,6 @@ ORDER_UNAVAILABLE = {
             "description": "Người dùng đã dùng khóa này với sản phẩm hoặc số lượng khác.",
             "content": {"application/json": {"example": {"detail": "IDEMPOTENCY_KEY_REUSED"}}},
         },
-        503: ORDER_UNAVAILABLE,
     },
 )
 def create_order(
@@ -200,7 +208,7 @@ def get_order(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
 
 
-@router.post(
+@write_router.post(
     "/{order_id}/cancel",
     response_model=OrderResponse,
     summary="Hủy đơn hàng",
@@ -208,7 +216,6 @@ def get_order(
     responses={
         400: error_response("Trạng thái đơn không cho phép hủy hoặc không thể hoàn kho."),
         **ORDER_ACCESS_ERRORS,
-        503: ORDER_UNAVAILABLE,
     },
 )
 def cancel_order(

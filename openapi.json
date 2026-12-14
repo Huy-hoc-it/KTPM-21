@@ -686,142 +686,6 @@
       }
     },
     "/api/v1/orders": {
-      "post": {
-        "tags": [
-          "Orders"
-        ],
-        "summary": "Đặt mua sản phẩm Flash Sale",
-        "description": "Cùng người dùng, khóa, sản phẩm và số lượng sẽ nhận lại phản hồi 201 ban đầu,\nkể cả sau khi hủy đơn. Khóa sai định dạng trả 422. Khi giao dịch bị rollback,\nkhóa được giải phóng. Nếu bỏ qua header, mỗi lần gửi là một lần đặt riêng.\nKhi nhận 503, đợi theo Retry-After và gửi lại cùng khóa và nội dung.",
-        "operationId": "create_order_api_v1_orders_post",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128,
-                  "pattern": "^[A-Za-z0-9._:-]+$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Khóa tùy chọn cho từng người dùng, phân biệt chữ hoa và chữ thường. Tạo khóa trước lần gửi đầu và giữ nguyên khóa khi thử lại cùng yêu cầu.",
-              "title": "Idempotency-Key"
-            },
-            "description": "Khóa tùy chọn cho từng người dùng, phân biệt chữ hoa và chữ thường. Tạo khóa trước lần gửi đầu và giữ nguyên khóa khi thử lại cùng yêu cầu."
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OrderCreateRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Đơn vừa tạo hoặc phản hồi gốc của lần đặt thành công đầu tiên.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrderResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Thiếu hoặc sai thông tin xác thực.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Không thể mua sản phẩm hoặc vượt giới hạn 20 món.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Người dùng đã dùng khóa này với sản phẩm hoặc số lượng khác.",
-            "content": {
-              "application/json": {
-                "example": {
-                  "detail": "IDEMPOTENCY_KEY_REUSED"
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/IdempotencyConflictResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Hết suất xử lý hoặc PostgreSQL tạm thời không sẵn sàng. Chờ ít nhất một giây trước khi thử lại.",
-            "headers": {
-              "Retry-After": {
-                "description": "Thời gian chờ tối thiểu tính bằng giây.",
-                "required": true,
-                "schema": {
-                  "type": "string",
-                  "const": "1"
-                },
-                "example": "1"
-              }
-            },
-            "content": {
-              "application/json": {
-                "examples": {
-                  "capacity": {
-                    "summary": "Đã hết suất, yêu cầu chưa truy cập DB.",
-                    "value": {
-                      "detail": "ORDER_CAPACITY_EXCEEDED"
-                    }
-                  },
-                  "database": {
-                    "summary": "Lỗi kết nối hoặc hết thời gian chờ DB.",
-                    "value": {
-                      "detail": "DB_TEMPORARILY_UNAVAILABLE"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/OrderUnavailableResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
       "get": {
         "tags": [
           "Orders"
@@ -918,6 +782,142 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Đặt mua sản phẩm Flash Sale",
+        "description": "Cùng người dùng, khóa, sản phẩm và số lượng sẽ nhận lại phản hồi 201 ban đầu,\nkể cả sau khi hủy đơn. Khóa sai định dạng trả 422. Khi giao dịch bị rollback,\nkhóa được giải phóng. Nếu bỏ qua header, mỗi lần gửi là một lần đặt riêng.\nKhi nhận 503, đợi theo Retry-After và gửi lại cùng khóa và nội dung.",
+        "operationId": "create_order_api_v1_orders_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9._:-]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Khóa tùy chọn cho từng người dùng, phân biệt chữ hoa và chữ thường. Tạo khóa trước lần gửi đầu và giữ nguyên khóa khi thử lại cùng yêu cầu.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Khóa tùy chọn cho từng người dùng, phân biệt chữ hoa và chữ thường. Tạo khóa trước lần gửi đầu và giữ nguyên khóa khi thử lại cùng yêu cầu."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Đơn vừa tạo hoặc phản hồi gốc của lần đặt thành công đầu tiên.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai thông tin xác thực.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Hết suất xử lý hoặc PostgreSQL tạm thời không sẵn sàng. Chờ ít nhất một giây trước khi thử lại.",
+            "headers": {
+              "Retry-After": {
+                "description": "Thời gian chờ tối thiểu tính bằng giây.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                },
+                "example": "1"
+              }
+            },
+            "content": {
+              "application/json": {
+                "examples": {
+                  "capacity": {
+                    "summary": "Đã hết suất, yêu cầu chưa truy cập DB.",
+                    "value": {
+                      "detail": "ORDER_CAPACITY_EXCEEDED"
+                    }
+                  },
+                  "database": {
+                    "summary": "Lỗi kết nối hoặc hết thời gian chờ DB.",
+                    "value": {
+                      "detail": "DB_TEMPORARILY_UNAVAILABLE"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/OrderUnavailableResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Không thể mua sản phẩm hoặc vượt giới hạn 20 món.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Người dùng đã dùng khóa này với sản phẩm hoặc số lượng khác.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "IDEMPOTENCY_KEY_REUSED"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdempotencyConflictResponse"
                 }
               }
             }
@@ -1097,36 +1097,6 @@
               }
             }
           },
-          "400": {
-            "description": "Trạng thái đơn không cho phép hủy hoặc không thể hoàn kho.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Người dùng không phải chủ đơn.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Đơn hàng không tồn tại.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPError"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Hết suất xử lý hoặc PostgreSQL tạm thời không sẵn sàng. Chờ ít nhất một giây trước khi thử lại.",
             "headers": {
@@ -1158,6 +1128,36 @@
                 },
                 "schema": {
                   "$ref": "#/components/schemas/OrderUnavailableResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Trạng thái đơn không cho phép hủy hoặc không thể hoàn kho.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Người dùng không phải chủ đơn.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Đơn hàng không tồn tại.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
                 }
               }
             }
