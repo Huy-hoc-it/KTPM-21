@@ -3,8 +3,10 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
+from app.core.datetime_utils import utc_now
 from app.domain.models import Product
 from app.domain.repositories import ProductRepository
+from app.domain.unit_of_work import UnitOfWorkFactory
 from app.domain.exceptions import NotFoundException, ValidationException
 
 
@@ -14,8 +16,9 @@ class ProductService:
     MAX_MONEY_VALUE = Decimal("9999999999.99")
     MAX_STOCK = 1_000_000
 
-    def __init__(self, product_repo: ProductRepository):
+    def __init__(self, product_repo: ProductRepository, unit_of_work: UnitOfWorkFactory):
         self.product_repo = product_repo
+        self.unit_of_work = unit_of_work
 
     @classmethod
     def _validate_money(cls, value: Decimal, field_name: str) -> None:
@@ -116,25 +119,30 @@ class ProductService:
             start_time=start_time,
             end_time=end_time,
             status="ACTIVE",
-            created_at=datetime.utcnow(),
+            created_at=utc_now(),
         )
-        return self.product_repo.create(product)
+        with self.unit_of_work() as work:
+            return work.product_repo.create(product)
 
     def delete_flash_sale_product(self, product_id: UUID) -> bool:
-        product = self.product_repo.get_by_id(product_id)
-        if not product:
-            raise NotFoundException("San pham khong ton tai")
-        return self.product_repo.delete(product_id)
+        with self.unit_of_work() as work:
+            if not work.product_repo.delete(product_id):
+                raise NotFoundException("San pham khong ton tai")
+            return True
 
     def update_flash_sale_product(
         self,
         product_id: UUID,
         changes: dict[str, object],
     ) -> Product:
-        product = self.product_repo.get_by_id(product_id)
-        if not product:
-            raise NotFoundException("San pham khong ton tai")
+        with self.unit_of_work() as work:
+            product = work.product_repo.get_by_id_for_update(product_id)
+            if not product:
+                raise NotFoundException("San pham khong ton tai")
+            self._apply_changes(product, changes)
+            return work.product_repo.update(product, set(changes))
 
+    def _apply_changes(self, product: Product, changes: dict[str, object]) -> None:
         allowed_fields = {
             "name",
             "description",
@@ -192,25 +200,18 @@ class ProductService:
                 raise ValidationException("Trang thai san pham khong hop le")
             product.status = status
 
-        return self.product_repo.update(product)
-
     def adjust_product_stock(self, product_id: UUID, adjustment: int) -> Product:
         if not isinstance(adjustment, int) or isinstance(adjustment, bool):
             raise ValidationException("So luong dieu chinh phai la so nguyen")
         if adjustment == 0:
             raise ValidationException("So luong dieu chinh phai khac 0")
 
-        product = self.product_repo.get_by_id(product_id)
-        if not product:
-            raise NotFoundException("San pham khong ton tai")
-
-        new_stock = product.stock + adjustment
-        if new_stock < 0:
-            raise ValidationException("So luong xuat kho vuot qua ton kho hien tai")
-        if new_stock > self.MAX_STOCK:
+        with self.unit_of_work() as work:
+            product = work.product_repo.adjust_stock(product_id, adjustment, self.MAX_STOCK)
+            if product:
+                return product
+            if not work.product_repo.get_by_id(product_id):
+                raise NotFoundException("San pham khong ton tai")
+            if adjustment < 0:
+                raise ValidationException("So luong xuat kho vuot qua ton kho hien tai")
             raise ValidationException("Ton kho vuot qua gioi han cho phep")
-
-        updated_product = self.product_repo.update_stock(product.id, new_stock)
-        if not updated_product:
-            raise NotFoundException("San pham khong con ton tai de dieu chinh kho")
-        return updated_product

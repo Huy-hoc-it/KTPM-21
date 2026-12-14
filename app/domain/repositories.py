@@ -34,11 +34,15 @@ class ProductRepository(ABC):
         pass
 
     @abstractmethod
-    def update(self, product: Product) -> Product:
+    def get_by_id_for_update(self, product_id: UUID) -> Product | None:
         pass
 
     @abstractmethod
-    def update_stock(self, product_id: UUID, new_stock: int) -> Product | None:
+    def update(self, product: Product, provided_fields: set[str]) -> Product:
+        pass
+
+    @abstractmethod
+    def adjust_stock(self, product_id: UUID, adjustment: int, max_stock: int) -> Product | None:
         pass
 
     @abstractmethod
@@ -75,14 +79,5 @@ class OrderRepository(ABC):
         pass
 
     @abstractmethod
-    def update_status(self, order_id: UUID, status: str) -> Order | None:
-        pass
-
-    @abstractmethod
-    def transition_status(
-        self,
-        order_id: UUID,
-        expected_status: str,
-        new_status: str,
-    ) -> Order | None:
+    def cancel_pending(self, order_id: UUID, user_id: UUID) -> Order | None:
         pass

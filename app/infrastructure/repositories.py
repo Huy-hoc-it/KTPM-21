@@ -1,4 +1,5 @@
 from uuid import UUID
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -87,68 +88,68 @@ class SqlAlchemyProductRepository(ProductRepository):
             created_at=product.created_at,
         )
         self.db.add(model)
-        self.db.commit()
-        self.db.refresh(model)
+        self.db.flush()
         return self._to_entity(model)
 
-    def update(self, product: Product) -> Product:
-        model = self.db.query(ProductModel).filter(ProductModel.id == product.id).first()
-        if not model:
-            raise ConflictException("San pham khong con ton tai de cap nhat")
-        model.name = product.name
-        model.description = product.description
-        model.original_price = product.original_price
-        model.flash_sale_price = product.flash_sale_price
-        model.stock = product.stock
-        model.start_time = product.start_time
-        model.end_time = product.end_time
-        model.status = product.status
-        self.db.commit()
-        self.db.refresh(model)
+    def get_by_id_for_update(self, product_id: UUID) -> Product | None:
+        model = self.db.get(ProductModel, product_id, with_for_update=True)
+        return self._to_entity(model) if model else None
+
+    def update(self, product: Product, provided_fields: set[str]) -> Product:
+        changes = {field: getattr(product, field) for field in provided_fields}
+        statement = (
+            update(ProductModel)
+            .where(ProductModel.id == product.id)
+            .values(**changes)
+            .returning(ProductModel)
+        )
+        model = self.db.scalars(statement).one()
         return self._to_entity(model)
 
-    def update_stock(self, product_id: UUID, new_stock: int) -> Product | None:
-        model = self.db.query(ProductModel).filter(ProductModel.id == product_id).first()
-        if not model:
-            return None
-        model.stock = new_stock
-        self.db.commit()
-        self.db.refresh(model)
-        return self._to_entity(model)
+    def adjust_stock(self, product_id: UUID, adjustment: int, max_stock: int) -> Product | None:
+        new_stock = ProductModel.stock + adjustment
+        statement = (
+            update(ProductModel)
+            .where(ProductModel.id == product_id, new_stock.between(0, max_stock))
+            .values(stock=new_stock)
+            .returning(ProductModel)
+        )
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
 
     def reserve_stock(self, product_id: UUID, quantity: int) -> Product | None:
-        updated_rows = (
-            self.db.query(ProductModel)
-            .filter(
-                ProductModel.id == product_id,
+        # Lay khoa truoc khi kiem tra gio, vi flash sale co the ket thuc trong luc cho.
+        locked_id = (
+            select(ProductModel.id)
+            .where(ProductModel.id == product_id)
+            .with_for_update()
+            .scalar_subquery()
+        )
+        now = func.timezone("UTC", func.clock_timestamp())
+        statement = (
+            update(ProductModel)
+            .where(
+                ProductModel.id == locked_id,
                 ProductModel.status == "ACTIVE",
                 ProductModel.stock >= quantity,
+                or_(ProductModel.start_time.is_(None), ProductModel.start_time <= now),
+                or_(ProductModel.end_time.is_(None), ProductModel.end_time > now),
             )
-            .update(
-                {ProductModel.stock: ProductModel.stock - quantity},
-                synchronize_session=False,
-            )
+            .values(stock=ProductModel.stock - quantity)
+            .returning(ProductModel)
         )
-        if updated_rows == 0:
-            self.db.rollback()
-            return None
-        self.db.commit()
-        return self.get_by_id(product_id)
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
 
     def release_stock(self, product_id: UUID, quantity: int) -> Product | None:
-        updated_rows = (
-            self.db.query(ProductModel)
-            .filter(ProductModel.id == product_id)
-            .update(
-                {ProductModel.stock: ProductModel.stock + quantity},
-                synchronize_session=False,
-            )
+        statement = (
+            update(ProductModel)
+            .where(ProductModel.id == product_id)
+            .values(stock=ProductModel.stock + quantity)
+            .returning(ProductModel)
         )
-        if updated_rows == 0:
-            self.db.rollback()
-            return None
-        self.db.commit()
-        return self.get_by_id(product_id)
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None
 
     def delete(self, product_id: UUID) -> bool:
         model = self.db.query(ProductModel).filter(ProductModel.id == product_id).first()
@@ -156,10 +157,9 @@ class SqlAlchemyProductRepository(ProductRepository):
             return False
         self.db.delete(model)
         try:
-            self.db.commit()
+            self.db.flush()
         except IntegrityError:
             # San pham da co don hang tham chieu (khoa ngoai orders.product_id)
-            self.db.rollback()
             raise ConflictException("San pham da co don hang, khong the xoa")
         return True
 
@@ -213,38 +213,19 @@ class SqlAlchemyOrderRepository(OrderRepository):
             created_at=order.created_at,
         )
         self.db.add(model)
-        self.db.commit()
-        self.db.refresh(model)
+        self.db.flush()
         return self._to_entity(model)
 
-    def update_status(self, order_id: UUID, status: str) -> Order | None:
-        model = self.db.query(OrderModel).filter(OrderModel.id == order_id).first()
-        if not model:
-            return None
-        model.status = status
-        self.db.commit()
-        self.db.refresh(model)
-        return self._to_entity(model)
-
-    def transition_status(
-        self,
-        order_id: UUID,
-        expected_status: str,
-        new_status: str,
-    ) -> Order | None:
-        updated_rows = (
-            self.db.query(OrderModel)
-            .filter(
+    def cancel_pending(self, order_id: UUID, user_id: UUID) -> Order | None:
+        statement = (
+            update(OrderModel)
+            .where(
                 OrderModel.id == order_id,
-                OrderModel.status == expected_status,
+                OrderModel.user_id == user_id,
+                OrderModel.status == "PENDING",
             )
-            .update(
-                {OrderModel.status: new_status},
-                synchronize_session=False,
-            )
+            .values(status="CANCELLED")
+            .returning(OrderModel)
         )
-        if updated_rows == 0:
-            self.db.rollback()
-            return None
-        self.db.commit()
-        return self.get_by_id(order_id)
+        model = self.db.scalar(statement)
+        return self._to_entity(model) if model else None

@@ -13,6 +13,7 @@ from app.infrastructure.repositories import (
     SqlAlchemyProductRepository,
     SqlAlchemyOrderRepository,
 )
+from app.infrastructure.unit_of_work import unit_of_work
 from app.services.auth_service import AuthService
 from app.services.product_service import ProductService
 from app.services.order_service import OrderService
@@ -38,14 +39,13 @@ def get_auth_service(user_repo: UserRepository = Depends(get_user_repository)) -
 
 
 def get_product_service(product_repo: ProductRepository = Depends(get_product_repository)) -> ProductService:
-    return ProductService(product_repo)
+    return ProductService(product_repo, unit_of_work)
 
 
 def get_order_service(
     order_repo: OrderRepository = Depends(get_order_repository),
-    product_repo: ProductRepository = Depends(get_product_repository),
 ) -> OrderService:
-    return OrderService(order_repo, product_repo)
+    return OrderService(order_repo, unit_of_work)
 
 
 def _unauthorized(detail: str) -> HTTPException:
