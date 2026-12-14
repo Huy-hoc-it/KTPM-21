@@ -1,5 +1,6 @@
 import uuid
 from decimal import Decimal
+from hashlib import sha256
 from typing import NoReturn
 from uuid import UUID
 
@@ -7,11 +8,19 @@ from app.core.datetime_utils import utc_now
 from app.domain.models import Order
 from app.domain.repositories import OrderRepository, ProductRepository
 from app.domain.unit_of_work import UnitOfWorkFactory
-from app.domain.exceptions import NotFoundException, ValidationException, OutOfStockException, ForbiddenException
+from app.domain.exceptions import (
+    NotFoundException,
+    ValidationException,
+    OutOfStockException,
+    ForbiddenException,
+)
+
+
+def order_request_fingerprint(product_id: UUID, quantity: int) -> str:
+    return sha256(f"{product_id}:{quantity}".encode()).hexdigest()
 
 
 class OrderService:
-
     MAX_QUANTITY_PER_ORDER = 20
     MONEY_QUANTUM = Decimal("0.01")
 
@@ -37,9 +46,11 @@ class OrderService:
             )
 
         with self.unit_of_work() as work:
-            # FR-04 se nhan khoa tai day va luu phan hoi truoc khi commit.
             if idempotency_key is not None:
-                raise ValidationException("Chua ho tro Idempotency-Key")
+                fingerprint = order_request_fingerprint(product_id, quantity)
+                original = work.idempotency_repo.claim(user_id, idempotency_key, fingerprint)
+                if original is not None:
+                    return original
 
             product = work.product_repo.reserve_stock(product_id, quantity)
             if not product:
@@ -57,7 +68,10 @@ class OrderService:
                 status="PENDING",
                 created_at=utc_now(),
             )
-            return work.order_repo.create(order)
+            created = work.order_repo.create(order)
+            if idempotency_key is not None:
+                work.idempotency_repo.save_response(idempotency_key, created)
+            return created
 
     @staticmethod
     def _raise_reservation_error(product_repo: ProductRepository, product_id: UUID) -> NoReturn:

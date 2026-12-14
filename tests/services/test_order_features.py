@@ -93,7 +93,7 @@ def make_service(product, order_repository=None, reservation_succeeds=True):
         stock = product.stock
         orders = deepcopy(order_repository.orders)
         try:
-            yield UnitOfWork(order_repository, product_repository)
+            yield UnitOfWork(order_repository, product_repository, idempotency_repo=None)
         except Exception:
             product.stock = stock
             order_repository.orders = orders
@@ -199,18 +199,22 @@ def test_cancel_order_rejects_non_pending_status(status):
         service.cancel_order(order.id, user_id)
 
 
-def test_cancel_order_detects_competing_status_transition():
+@pytest.mark.parametrize("new_state", ["CONFIRMED", "COMPLETED", "CANCELLED"])
+def test_cancel_order_detects_competing_status_transition(new_state):
     product = make_product(stock=10)
     service = make_service(product)
     user_id = uuid4()
     order = service.create_order(user_id, product.id, 2)
 
     def lose_race(order_id, user_id):
-        order.status = "CONFIRMED"
+        order.status = new_state
 
     service.order_repo.cancel_pending = lose_race
-    with pytest.raises(ValidationException, match="dang cho xu ly"):
-        service.cancel_order(order.id, user_id)
+    if new_state == "CANCELLED":
+        assert service.cancel_order(order.id, user_id).status == "CANCELLED"
+    else:
+        with pytest.raises(ValidationException, match="dang cho xu ly"):
+            service.cancel_order(order.id, user_id)
     assert product.stock == 8
 
 

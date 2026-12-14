@@ -33,9 +33,10 @@ QA-02 dùng ràng buộc `CHECK` tạm trong PostgreSQL để gây lỗi tại b
 
 Các ca còn lại kiểm tra quyền truy cập, giới hạn số lượng, giá tại thời điểm trừ kho, thời gian mở bán UTC và PATCH. Nếu hết giờ bán trong lúc chờ khóa, yêu cầu trả 400 và kho giữ nguyên. Nếu admin đổi giá trong lúc khách chờ, đơn dùng giá mới từ `UPDATE ... RETURNING`.
 
-## Ghép phần chống trùng của Người 2
+## Kiểm tra gửi lại đơn sau khi ghép FR-04
 
-- [OrderService](../app/services/order_service.py) cung cấp `create_order(user_id, product_id, quantity, *, idempotency_key=None)`. Nhánh này chưa nhận header chống trùng qua HTTP. Service từ chối khóa khác `None` cho tới khi ghép FR-04.
-- Thêm repository khóa vào [UnitOfWork](../app/domain/unit_of_work.py) và khởi tạo bằng cùng `db` trong [unit_of_work()](../app/infrastructure/unit_of_work.py). Các repository chỉ đọc, cập nhật hoặc `flush()`. Khi ra khỏi khối `with`, SQLAlchemy commit nếu thành công và rollback nếu gặp lỗi.
-- Trong `create_order`, nhận khóa trước khi gọi `reserve_stock`. Khi tạo đơn mới, lưu phản hồi gốc sau `work.order_repo.create(order)` và trước khi ra khỏi khối `with`. Nếu khóa đã có kết quả hợp lệ thì trả lại kết quả đó ngay, tránh trừ kho lần hai.
-- Sau khi ghép FR-04, chạy lại QA-01 đến QA-04 theo [đặc tả Pha 2](../PHA2_SPEC.md) và lưu SHA của bản B.
+`POST /api/v1/orders` nhận header tùy chọn `Idempotency-Key`. [OrderService](../app/services/order_service.py) nhận khóa trước khi gọi `reserve_stock`. Với khóa mới, các repository đơn, kho và khóa dùng chung session trong [Unit of Work](../app/infrastructure/unit_of_work.py). Phản hồi gốc được lưu trước khi commit. Nếu giao dịch thất bại, PostgreSQL rollback cả ba thay đổi.
+
+Chạy [demo QA-03](../README.md#demo-qa-03-khi-mất-phản-hồi) để kiểm tra việc gửi lại sau khi mất phản hồi. Từ kho 10, mua 2 món rồi gửi lại cùng khóa và nội dung phải cho đúng một đơn và kho 8. Hủy lặp đưa kho về 10. Gửi lại yêu cầu tạo đơn vẫn nhận phản hồi gốc `201 PENDING`, còn tra cứu đơn trả trạng thái hiện tại `CANCELLED`.
+
+[Bộ test tích hợp FR-04](../tests/integration/test_order_idempotency.py) dùng `TEST_DATABASE_URL` trỏ đến PostgreSQL có quyền tạo schema. Đặt thêm `KTPM_TEST_POSTGRES=1` và bật Docker để kiểm tra đồng thời các ca QA-01 đến QA-04 và FR-05 theo [hướng dẫn chạy test](../README.md#kiểm-thử-qa-03).

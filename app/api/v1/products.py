@@ -4,10 +4,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.dependencies import get_product_service, require_admin
 from app.api.schemas import (
+    AUTH_REQUIRED,
     ProductCreateRequest,
     ProductResponse,
     ProductStockAdjustmentRequest,
     ProductUpdateRequest,
+    SaleState,
+    error_response,
 )
 from app.domain.exceptions import ConflictException, NotFoundException, ValidationException
 from app.services.product_service import ProductService
@@ -20,19 +23,36 @@ admin_router = APIRouter(
     prefix="/products",
     tags=["Flash Sale"],
     dependencies=[Depends(require_admin)],
+    responses={401: AUTH_REQUIRED, 403: error_response("Cần quyền ADMIN.")},
 )
 
+PRODUCT_NOT_FOUND = error_response("Sản phẩm không tồn tại.")
+INVALID_PRODUCT = error_response("Thông tin sản phẩm không hợp lệ.")
 
-@router.get("", response_model=list[ProductResponse], summary="Danh sach san pham Flash Sale")
+
+@router.get(
+    "",
+    response_model=list[ProductResponse],
+    summary="Danh sach san pham Flash Sale",
+    responses={400: error_response("Khoảng giá hoặc trạng thái mở bán không hợp lệ.")},
+)
 def list_products(
-    keyword: str | None = Query(default=None, max_length=100),
-    min_price: Decimal | None = Query(default=None, ge=0),
-    max_price: Decimal | None = Query(default=None, ge=0),
-    in_stock_only: bool = Query(default=False),
-    sale_state: str | None = Query(default=None),
+    keyword: str | None = Query(
+        default=None, max_length=100, description="Tìm trong tên và mô tả, không phân biệt hoa thường."
+    ),
+    min_price: Decimal | None = Query(
+        default=None, ge=0, description="Giá Flash Sale tối thiểu, gồm cả cận dưới."
+    ),
+    max_price: Decimal | None = Query(
+        default=None, ge=0, description="Giá Flash Sale tối đa, gồm cả cận trên."
+    ),
+    in_stock_only: bool = Query(default=False, description="Chỉ lấy sản phẩm còn hàng."),
+    sale_state: SaleState | None = Query(
+        default=None, description="Lọc trạng thái mở bán. INACTIVE trả danh sách rỗng."
+    ),
     product_service: ProductService = Depends(get_product_service),
 ):
-    """Xem danh sach cac san pham dang mo ban flash sale."""
+    """Lọc các sản phẩm ACTIVE. Giá tối thiểu không được vượt giá tối đa."""
     try:
         products = product_service.list_flash_sale_products(
             keyword=keyword,
@@ -61,7 +81,12 @@ def list_products(
     ]
 
 
-@router.get("/{product_id}", response_model=ProductResponse, summary="Chi tiet san pham Flash Sale")
+@router.get(
+    "/{product_id}",
+    response_model=ProductResponse,
+    summary="Chi tiet san pham Flash Sale",
+    responses={404: PRODUCT_NOT_FOUND},
+)
 def get_product(product_id: UUID, product_service: ProductService = Depends(get_product_service)):
     """Xem thong tin chi tiet va so luong ton kho cua mot san pham."""
     try:
@@ -83,7 +108,13 @@ def get_product(product_id: UUID, product_service: ProductService = Depends(get_
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
-@admin_router.post("", response_model=ProductResponse, status_code=status.HTTP_201_CREATED, summary="Them san pham Flash Sale")
+@admin_router.post(
+    "",
+    response_model=ProductResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Them san pham Flash Sale",
+    responses={400: INVALID_PRODUCT},
+)
 def create_product(
     payload: ProductCreateRequest,
     product_service: ProductService = Depends(get_product_service),
@@ -116,7 +147,12 @@ def create_product(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
-@admin_router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Xoa san pham Flash Sale")
+@admin_router.delete(
+    "/{product_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Xoa san pham Flash Sale",
+    responses={404: PRODUCT_NOT_FOUND, 409: error_response("Sản phẩm đã có đơn hàng tham chiếu.")},
+)
 def delete_product(
     product_id: UUID,
     product_service: ProductService = Depends(get_product_service),
@@ -131,7 +167,12 @@ def delete_product(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
-@admin_router.patch("/{product_id}", response_model=ProductResponse, summary="Cap nhat san pham Flash Sale")
+@admin_router.patch(
+    "/{product_id}",
+    response_model=ProductResponse,
+    summary="Cap nhat san pham Flash Sale",
+    responses={400: INVALID_PRODUCT, 404: PRODUCT_NOT_FOUND},
+)
 def update_product(
     product_id: UUID,
     payload: ProductUpdateRequest,
@@ -166,6 +207,10 @@ def update_product(
     "/{product_id}/stock-adjustments",
     response_model=ProductResponse,
     summary="Dieu chinh ton kho san pham",
+    responses={
+        400: error_response("Điều chỉnh không hợp lệ hoặc tồn kho sau điều chỉnh ngoài khoảng 0–1.000.000."),
+        404: PRODUCT_NOT_FOUND,
+    },
 )
 def adjust_product_stock(
     product_id: UUID,

@@ -1,4 +1,4 @@
-from pydantic import PositiveInt
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,11 +7,15 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
 
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/flash_sale_db"
-    DB_POOL_TIMEOUT_SECONDS: PositiveInt = 1
-    DB_CONNECT_TIMEOUT_SECONDS: PositiveInt = 2
-    DB_LOCK_TIMEOUT_MS: PositiveInt = 1000
-    DB_STATEMENT_TIMEOUT_MS: PositiveInt = 3000
-    ORDER_MAX_IN_FLIGHT: PositiveInt = 16
+    ORDER_MAX_IN_FLIGHT: int = Field(
+        default=16, gt=0, validation_alias=AliasChoices("ORDER_MAX_IN_FLIGHT", "ORDER_MAX_CONCURRENCY")
+    )
+    DB_POOL_SIZE: int = Field(default=10, gt=0)
+    DB_MAX_OVERFLOW: int = Field(default=20, ge=0)
+    DB_POOL_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    DB_CONNECT_TIMEOUT_SECONDS: int = Field(default=2, ge=2)
+    DB_LOCK_TIMEOUT_MS: int = Field(default=1000, gt=0)
+    DB_STATEMENT_TIMEOUT_MS: int = Field(default=3000, gt=0)
 
     SECRET_KEY: str = "supersecretkeyflashsale2026changethisinproduction"
     ALGORITHM: str = "HS256"

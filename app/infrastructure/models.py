@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Text, Numeric, Integer, DateTime, ForeignKey
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import CheckConstraint, Column, String, Text, Numeric, Integer, DateTime, ForeignKey, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -51,3 +51,20 @@ class OrderModel(Base):
 
     user = relationship("UserModel", back_populates="orders")
     product = relationship("ProductModel", back_populates="orders")
+
+
+class OrderIdempotencyModel(Base):
+    __tablename__ = "order_idempotency"
+    __table_args__ = (
+        CheckConstraint(
+            "(order_id IS NULL) = (response_body IS NULL)", name="ck_order_idempotency_result"
+        ),
+    )
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True)
+    idempotency_key = Column(String(128, collation="C"), primary_key=True)
+    request_fingerprint = Column(String(64), nullable=False)
+    # Both fields stay NULL while the creating transaction owns the key.
+    order_id = Column(UUID(as_uuid=True), ForeignKey("orders.id"))
+    response_body = Column(JSONB)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

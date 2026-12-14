@@ -1,16 +1,28 @@
+from contextlib import nullcontext
 from uuid import UUID
+from pydantic import TypeAdapter
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.exceptions import ConflictException
 from app.domain.models import User, Product, Order
-from app.domain.repositories import UserRepository, ProductRepository, OrderRepository
-from app.infrastructure.models import UserModel, ProductModel, OrderModel
+from app.domain.repositories import (
+    UserRepository,
+    ProductRepository,
+    OrderRepository,
+    OrderIdempotencyRepository,
+)
+from app.infrastructure.models import UserModel, ProductModel, OrderModel, OrderIdempotencyModel
+
+
+def _read_transaction(db: Session):
+    """Finish standalone reads immediately. Reads inside a Unit of Work share its transaction."""
+    return nullcontext() if db.in_transaction() else db.begin()
 
 
 class SqlAlchemyUserRepository(UserRepository):
-
     def __init__(self, db: Session):
         self.db = db
 
@@ -25,12 +37,14 @@ class SqlAlchemyUserRepository(UserRepository):
         )
 
     def get_by_id(self, user_id: UUID) -> User | None:
-        model = self.db.query(UserModel).filter(UserModel.id == user_id).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.get(UserModel, user_id)
+            return self._to_entity(model) if model else None
 
     def get_by_username(self, username: str) -> User | None:
-        model = self.db.query(UserModel).filter(UserModel.username == username).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.query(UserModel).filter(UserModel.username == username).first()
+            return self._to_entity(model) if model else None
 
     def create(self, user: User) -> User:
         model = UserModel(
@@ -48,7 +62,6 @@ class SqlAlchemyUserRepository(UserRepository):
 
 
 class SqlAlchemyProductRepository(ProductRepository):
-
     def __init__(self, db: Session):
         self.db = db
 
@@ -67,12 +80,14 @@ class SqlAlchemyProductRepository(ProductRepository):
         )
 
     def get_by_id(self, product_id: UUID) -> Product | None:
-        model = self.db.query(ProductModel).filter(ProductModel.id == product_id).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.get(ProductModel, product_id)
+            return self._to_entity(model) if model else None
 
     def list_active(self) -> list[Product]:
-        models = self.db.query(ProductModel).filter(ProductModel.status == "ACTIVE").all()
-        return [self._to_entity(m) for m in models]
+        with _read_transaction(self.db):
+            models = self.db.query(ProductModel).filter(ProductModel.status == "ACTIVE").all()
+            return [self._to_entity(m) for m in models]
 
     def create(self, product: Product) -> Product:
         model = ProductModel(
@@ -120,10 +135,7 @@ class SqlAlchemyProductRepository(ProductRepository):
     def reserve_stock(self, product_id: UUID, quantity: int) -> Product | None:
         # Lay khoa truoc khi kiem tra gio, vi flash sale co the ket thuc trong luc cho.
         locked_id = (
-            select(ProductModel.id)
-            .where(ProductModel.id == product_id)
-            .with_for_update()
-            .scalar_subquery()
+            select(ProductModel.id).where(ProductModel.id == product_id).with_for_update().scalar_subquery()
         )
         now = func.timezone("UTC", func.clock_timestamp())
         statement = (
@@ -165,7 +177,6 @@ class SqlAlchemyProductRepository(ProductRepository):
 
 
 class SqlAlchemyOrderRepository(OrderRepository):
-
     def __init__(self, db: Session):
         self.db = db
 
@@ -182,8 +193,9 @@ class SqlAlchemyOrderRepository(OrderRepository):
         )
 
     def get_by_id(self, order_id: UUID) -> Order | None:
-        model = self.db.query(OrderModel).filter(OrderModel.id == order_id).first()
-        return self._to_entity(model) if model else None
+        with _read_transaction(self.db):
+            model = self.db.get(OrderModel, order_id, populate_existing=True)
+            return self._to_entity(model) if model else None
 
     def list_by_user_id(
         self,
@@ -198,8 +210,8 @@ class SqlAlchemyOrderRepository(OrderRepository):
         query = query.order_by(OrderModel.created_at.desc()).offset(offset)
         if limit is not None:
             query = query.limit(limit)
-        models = query.all()
-        return [self._to_entity(m) for m in models]
+        with _read_transaction(self.db):
+            return [self._to_entity(m) for m in query.all()]
 
     def create(self, order: Order) -> Order:
         model = OrderModel(
@@ -229,3 +241,50 @@ class SqlAlchemyOrderRepository(OrderRepository):
         )
         model = self.db.scalar(statement)
         return self._to_entity(model) if model else None
+
+
+class SqlAlchemyOrderIdempotencyRepository(OrderIdempotencyRepository):
+    _response = TypeAdapter(Order)
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def claim(self, user_id: UUID, idempotency_key: str, request_fingerprint: str) -> Order | None:
+        model = OrderIdempotencyModel
+        statement = (
+            insert(model)
+            .values(
+                user_id=user_id,
+                idempotency_key=idempotency_key,
+                request_fingerprint=request_fingerprint,
+            )
+            .on_conflict_do_nothing(index_elements=[model.user_id, model.idempotency_key])
+            .returning(model.user_id)
+        )
+        if self.db.scalar(statement) is not None:
+            return None
+
+        # A new statement sees the winning commit at PostgreSQL READ COMMITTED.
+        existing = self.db.get(model, (user_id, idempotency_key))
+        if existing is None or existing.response_body is None:
+            raise RuntimeError("Incomplete order idempotency record")
+        if existing.request_fingerprint != request_fingerprint:
+            raise ConflictException("IDEMPOTENCY_KEY_REUSED")
+        return self._response.validate_python(existing.response_body)
+
+    def save_response(self, idempotency_key: str, order: Order) -> None:
+        # The shared Session disables autoflush. Write the order before its FK.
+        self.db.flush()
+        model = OrderIdempotencyModel
+        statement = (
+            update(model)
+            .where(
+                model.user_id == order.user_id,
+                model.idempotency_key == idempotency_key,
+                model.order_id.is_(None),
+            )
+            .values(order_id=order.id, response_body=self._response.dump_python(order, mode="json"))
+            .returning(model.order_id)
+        )
+        if self.db.scalar(statement) is None:
+            raise RuntimeError("No pending claim for this order")

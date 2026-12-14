@@ -52,7 +52,7 @@ class FakeProductRepository:
 
 
 def make_service(repository):
-    work = UnitOfWork(order_repo=None, product_repo=repository)
+    work = UnitOfWork(order_repo=None, product_repo=repository, idempotency_repo=None)
     return ProductService(repository, lambda: nullcontext(work))
 
 

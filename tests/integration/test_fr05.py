@@ -24,7 +24,7 @@ API = "/api/v1"
 
 
 def docker(*args):
-    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=120)
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -142,10 +142,13 @@ def test_readiness_and_order_recover_when_postgres_restarts(server):
 
 @contextmanager
 def lock_product(dsn, product_id):
-    with closing(psycopg2.connect(dsn, connect_timeout=2)) as connection, connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT id FROM products WHERE id = %s FOR UPDATE", (product_id,))
-            yield connection.get_backend_pid()
+    with (
+        closing(psycopg2.connect(dsn, connect_timeout=2)) as connection,
+        connection,
+        connection.cursor() as cursor,
+    ):
+        cursor.execute("SELECT id FROM products WHERE id = %s FOR UPDATE", (product_id,))
+        yield connection.get_backend_pid()
 
 
 def wait_for_blocked_write(dsn, blocker_pid):
