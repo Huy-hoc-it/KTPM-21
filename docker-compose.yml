@@ -25,6 +25,11 @@ services:
       - DATABASE_URL=postgresql://postgres:postgrespassword@db:5432/flash_sale_db
       - SECRET_KEY=supersecretkeyflashsale2026changethisinproduction
       - API_V1_STR=/api/v1
+      - ORDER_MAX_IN_FLIGHT=${ORDER_MAX_IN_FLIGHT:-16}
+      - DB_POOL_TIMEOUT_SECONDS=${DB_POOL_TIMEOUT_SECONDS:-1}
+      - DB_CONNECT_TIMEOUT_SECONDS=${DB_CONNECT_TIMEOUT_SECONDS:-2}
+      - DB_LOCK_TIMEOUT_MS=${DB_LOCK_TIMEOUT_MS:-1000}
+      - DB_STATEMENT_TIMEOUT_MS=${DB_STATEMENT_TIMEOUT_MS:-3000}
     ports:
       - "8000:8000"
     depends_on:

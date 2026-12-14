@@ -133,6 +133,7 @@ app/
 |                | `GET`    | `/orders/{id}`                         | Customer     | Xem chi tiết thông tin một đơn hàng                           |
 |                | `POST`   | `/orders/{id}/cancel`                  | Customer     | Hủy đơn hàng                                                  |
 | **Hệ thống**   | `GET`    | `/health`                              | Public       | Kiểm tra trạng thái hoạt động của Backend và kết nối Database |
+|                | `GET`    | `/ready`                               | Public       | Trả `200` khi truy cập được PostgreSQL và `503` khi DB không sẵn sàng |
 
 ## 4. Hướng dẫn chạy dự án
 
@@ -180,6 +181,31 @@ python -m scripts.seed
 
 ```bash
 uvicorn app.main:app --reload
+```
+
+### Cấu hình FR-05 và kiểm thử tích hợp
+
+Chạy **một worker** khi so sánh tải. Pool của mỗi worker có 10 kết nối thường và tối đa 20 kết nối bổ sung. Dùng các biến môi trường dưới đây cho Uvicorn chạy trực tiếp hoặc đặt chúng trong `.env` của Docker Compose. [Đặc tả FR-05](PHA2_FR05_SPEC.md)
+
+| Biến | Mặc định | Vai trò |
+| --- | ---: | --- |
+| `ORDER_MAX_IN_FLIGHT` | 16 | Số lượt đặt và hủy đơn đang xử lý trên mỗi worker |
+| `DB_POOL_TIMEOUT_SECONDS` | 1 | Số giây chờ một kết nối trong pool |
+| `DB_CONNECT_TIMEOUT_SECONDS` | 2 | Số giây giới hạn khi mở kết nối PostgreSQL |
+| `DB_LOCK_TIMEOUT_MS` | 1000 | Số mili giây chờ khóa PostgreSQL |
+| `DB_STATEMENT_TIMEOUT_MS` | 3000 | Số mili giây xử lý mỗi câu lệnh PostgreSQL |
+
+`POST /api/v1/orders` và `POST /api/v1/orders/{order_id}/cancel` trả `503` với `detail=ORDER_CAPACITY_EXCEEDED` khi hết suất. Lỗi DB tạm thời như cạn pool, mất kết nối hoặc chờ khóa quá hạn trả `detail=DB_TEMPORARILY_UNAVAILABLE`. Cả hai phản hồi có header `Retry-After: 1`. `GET /ready` trả `{"status":"ready"}` hoặc `{"status":"not_ready"}` theo khả năng truy cập DB.
+
+Đếm `event=order_capacity_exceeded` để lấy số lượt từ chối, `event=db_pool_timeout` để lấy số lần chờ pool quá hạn và `event=db_request_unavailable` để phân tích lỗi DB tạm thời phía API. Chạy Uvicorn với `--log-level debug` để lấy `db_checkout duration_ms` và `db_checkin held_ms`. Thời gian checkout bao gồm cả chờ pool, mở kết nối và kiểm tra kết nối cũ.
+
+Bộ test tích hợp khởi động một PostgreSQL 16 riêng bằng Docker và dùng HTTP tới một tiến trình Uvicorn. Trên PowerShell, bật Docker rồi chạy các lệnh sau.
+
+```powershell
+python -m pip install -r requirements.txt pytest httpx
+$env:KTPM_TEST_POSTGRES = "1"
+$testTemp = Join-Path $env:TEMP ("ktpm-fr05-" + [guid]::NewGuid().ToString("N"))
+python -m pytest -q --basetemp $testTemp
 ```
 
 ## 5. Kết quả kiểm thử thực tế trên Kaggle

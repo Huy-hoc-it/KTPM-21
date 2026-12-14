@@ -1,6 +1,7 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from app.api.availability import ORDER_WRITE_RESPONSES, OrderWriteRoute
 from app.api.dependencies import get_order_service, get_current_user
 from app.api.schemas import OrderCreateRequest, OrderResponse, OrderSummaryResponse
 from app.domain.exceptions import (
@@ -18,9 +19,16 @@ router = APIRouter(
     tags=["Orders"],
     dependencies=[Depends(get_current_user)],
 )
+write_router = APIRouter(
+    prefix="/orders",
+    tags=["Orders"],
+    dependencies=[Depends(get_current_user)],
+    route_class=OrderWriteRoute,
+    responses=ORDER_WRITE_RESPONSES,
+)
 
 
-@router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED, summary="Dat mua san pham Flash Sale")
+@write_router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED, summary="Dat mua san pham Flash Sale")
 def create_order(
     request: Request,
     payload: OrderCreateRequest,
@@ -116,7 +124,7 @@ def get_order(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
 
 
-@router.post("/{order_id}/cancel", response_model=OrderResponse, summary="Huy don hang")
+@write_router.post("/{order_id}/cancel", response_model=OrderResponse, summary="Huy don hang")
 def cancel_order(
     request: Request,
     order_id: UUID,
